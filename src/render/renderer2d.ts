@@ -25,7 +25,7 @@ const hash = (n: number) => {
   return x - Math.floor(x)
 }
 
-export class Renderer {
+export class Renderer2D {
   private ctx: CanvasRenderingContext2D
   private W = 0
   private H = 0
@@ -43,6 +43,10 @@ export class Renderer {
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!
+  }
+
+  dispose() {
+    this.particles = []
   }
 
   resize(width: number, height: number) {

@@ -183,7 +183,8 @@ function fire(s: GameState) {
   for (let i = 0; i < emitters; i++) {
     const t = emitters === 1 ? 0.5 : i / (emitters - 1)
     const x = squad.x + (t - 0.5) * 2 * half + (Math.random() - 0.5) * 0.04
-    s.bullets.push({ x, z: squad.z + 0.3, z0: squad.z + 0.3, dmg: total / emitters, dead: false })
+    const z = squad.z + 0.3 + Math.random() * 0.5 // staggered, so a volley reads as tracers, not a wall
+    s.bullets.push({ x, z, z0: z, dmg: total / emitters, dead: false })
   }
 }
 

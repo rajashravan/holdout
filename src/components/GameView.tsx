@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createGame, progress, runCoins, step, type GameState, type Loadout } from '../engine/game'
 import { WEAPONS } from '../engine/weapons'
-import { Renderer } from '../render/renderer'
+import { createRenderer } from '../render'
 import { playEvents, setMusicIntense, sfx, startMusic, stopMusic, unlockAudio } from '../audio/sfx'
 import { MuteButton } from './MuteButton'
 
@@ -32,6 +32,7 @@ const STEP = 1 / 60
 export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const overlayRef = useRef<HTMLCanvasElement>(null)
   const gameRef = useRef<GameState>(createGame(level, loadout))
   const pausedRef = useRef(false)
   const [paused, setPaused] = useState(false)
@@ -60,7 +61,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
   useEffect(() => {
     const canvas = canvasRef.current!
     const stage = stageRef.current!
-    const renderer = new Renderer(canvas)
+    const renderer = createRenderer(canvas, overlayRef.current!, gameRef.current)
     const fit = () => renderer.resize(stage.clientWidth, stage.clientHeight)
     fit()
     const ro = new ResizeObserver(fit)
@@ -114,6 +115,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
       cancelAnimationFrame(raf)
       ro.disconnect()
       stopMusic()
+      renderer.dispose()
     }
   }, [])
 
@@ -190,6 +192,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
     <div className="screen game-screen">
       <div className="stage" ref={stageRef}>
         <canvas ref={canvasRef} />
+        <canvas ref={overlayRef} className="overlay-canvas" />
 
         <div className="hud">
           <div className="hud-row">
