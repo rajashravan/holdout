@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from 'react'
+import { createGame, progress, runCoins, step, type GameState, type Loadout } from '../engine/game'
+import { WEAPONS } from '../engine/weapons'
+import { Renderer } from '../render/renderer'
+import { playEvents, setMusicIntense, sfx, startMusic, stopMusic, unlockAudio } from '../audio/sfx'
+import { MuteButton } from './MuteButton'
+
+export interface RunResult {
+  level: number
+  won: boolean
+  coins: number
+}
+
+interface Hud {
+  count: number
+  weapon: number
+  progress: number
+  bossPct: number
+  bossAwake: boolean
+}
+
+interface Props {
+  level: number
+  loadout: Loadout
+  onFinish: (r: RunResult) => void
+  onNext: (level: number) => void
+  onHome: () => void
+}
+
+const STEP = 1 / 60
+
+export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const gameRef = useRef<GameState>(createGame(level, loadout))
+  const pausedRef = useRef(false)
+  const [paused, setPaused] = useState(false)
+  const [started, setStarted] = useState(false)
+  const startedRef = useRef(false)
+  const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossPct: 100, bossAwake: false })
+  const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; peak: number; kills: number } | null>(null)
+
+  const setPause = (p: boolean) => {
+    pausedRef.current = p
+    setPaused(p)
+    if (p) stopMusic()
+    else if (gameRef.current.status === 'playing') startMusic()
+  }
+
+  /** First tap or key press: start the run, and (since this is a user gesture) unlock audio. */
+  const begin = () => {
+    unlockAudio()
+    if (startedRef.current) return
+    startedRef.current = true
+    setStarted(true)
+    startMusic()
+  }
+
+  // Game loop: fixed-step simulation, render every frame.
+  useEffect(() => {
+    const canvas = canvasRef.current!
+    const stage = stageRef.current!
+    const renderer = new Renderer(canvas)
+    const fit = () => renderer.resize(stage.clientWidth, stage.clientHeight)
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(stage)
+
+    let raf = 0
+    let last = performance.now()
+    let acc = 0
+    let hudTimer = 0
+    let finishedAt = 0
+    let resultShown = false
+    const frame = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000)
+      last = now
+      const s = gameRef.current
+      const running = startedRef.current && !pausedRef.current
+      if (running) {
+        acc += dt
+        while (acc >= STEP) {
+          step(s, STEP)
+          acc -= STEP
+        }
+        renderer.consume(s.events, s)
+        playEvents(s.events)
+        s.events.length = 0
+        setMusicIntense(s.boss.awake)
+      }
+      renderer.draw(s, running ? dt : 0)
+
+      hudTimer -= dt
+      if (hudTimer <= 0) {
+        hudTimer = 0.1
+        setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossPct: (100 * s.boss.hp) / s.boss.maxHp, bossAwake: s.boss.awake })
+      }
+      if (s.status !== 'playing' && !finishedAt) {
+        finishedAt = now
+        stopMusic()
+      }
+      if (finishedAt && now - finishedAt > 1300 && !resultShown) {
+        resultShown = true
+        if (s.status === 'won') sfx.win()
+        else sfx.lose()
+        const coins = runCoins(s)
+        onFinish({ level, won: s.status === 'won', coins })
+        setResult({ won: s.status === 'won', coins, bossPct: (100 * s.boss.hp) / s.boss.maxHp, peak: s.peakSquad, kills: s.kills })
+      }
+      raf = requestAnimationFrame(frame)
+    }
+    raf = requestAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+      stopMusic()
+    }
+  }, [])
+
+  // Steering: drag anywhere (relative, like the ads), or arrow keys / A-D.
+  useEffect(() => {
+    const stage = stageRef.current!
+    let drag: { x: number; target: number } | null = null
+    const unitsPerPx = () => 1.15 / (stage.clientWidth * 0.42)
+    const down = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest('button')) return
+      begin()
+      drag = { x: e.clientX, target: gameRef.current.squad.x }
+      stage.setPointerCapture(e.pointerId)
+    }
+    const move = (e: PointerEvent) => {
+      if (!drag) return
+      gameRef.current.squad.targetX = Math.max(-1, Math.min(1, drag.target + (e.clientX - drag.x) * unitsPerPx()))
+    }
+    const up = () => (drag = null)
+    const keys = new Set<string>()
+    let keyRaf = 0
+    const keyLoop = () => {
+      const dir = (keys.has('ArrowRight') || keys.has('d') ? 1 : 0) - (keys.has('ArrowLeft') || keys.has('a') ? 1 : 0)
+      if (dir) {
+        const sq = gameRef.current.squad
+        sq.targetX = Math.max(-1, Math.min(1, sq.x + dir * 0.4))
+      }
+      if (keys.size) keyRaf = requestAnimationFrame(keyLoop)
+    }
+    const kd = (e: KeyboardEvent) => {
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (k === 'Escape' || k === 'p') {
+        if (startedRef.current) setPause(!pausedRef.current)
+        return
+      }
+      if (!['ArrowLeft', 'ArrowRight', 'a', 'd', ' ', 'Enter'].includes(k)) return
+      e.preventDefault()
+      begin()
+      if (k === ' ' || k === 'Enter') return
+      if (!keys.size) keyRaf = requestAnimationFrame(keyLoop)
+      keys.add(k)
+    }
+    const ku = (e: KeyboardEvent) => {
+      keys.delete(e.key.length === 1 ? e.key.toLowerCase() : e.key)
+      if (!keys.size) cancelAnimationFrame(keyRaf)
+    }
+    const blur = () => {
+      keys.clear()
+      if (startedRef.current && gameRef.current.status === 'playing') setPause(true)
+    }
+    stage.addEventListener('pointerdown', down)
+    stage.addEventListener('pointermove', move)
+    stage.addEventListener('pointerup', up)
+    stage.addEventListener('pointercancel', up)
+    window.addEventListener('keydown', kd)
+    window.addEventListener('keyup', ku)
+    window.addEventListener('blur', blur)
+    return () => {
+      stage.removeEventListener('pointerdown', down)
+      stage.removeEventListener('pointermove', move)
+      stage.removeEventListener('pointerup', up)
+      stage.removeEventListener('pointercancel', up)
+      window.removeEventListener('keydown', kd)
+      window.removeEventListener('keyup', ku)
+      window.removeEventListener('blur', blur)
+      cancelAnimationFrame(keyRaf)
+    }
+  }, [])
+
+  const weapon = WEAPONS[hud.weapon]
+  const lastSecond = result && !result.won && result.bossPct < 25
+
+  return (
+    <div className="screen game-screen">
+      <div className="stage" ref={stageRef}>
+        <canvas ref={canvasRef} />
+
+        <div className="hud">
+          <div className="hud-row">
+            <div className="pill level-pill">Level {level}</div>
+            <div className="progress">
+              <div className="progress-fill" style={{ width: `${hud.progress * 100}%` }} />
+              <div className="progress-boss" title="Boss">☠</div>
+            </div>
+            <MuteButton />
+            <button className="icon-btn" aria-label="Pause" onClick={() => setPause(true)}>
+              ❚❚
+            </button>
+          </div>
+          <div className="hud-row hud-sub">
+            <div className="pill weapon-pill" style={{ color: weapon.color }}>
+              {weapon.name}
+            </div>
+          </div>
+        </div>
+
+        {!started && (
+          <div className="hint">
+            <div className="hint-hand">👆</div>
+            <div>Drag to steer</div>
+            <small>Shoot gates to raise them · break barrels for guns · stop the horde</small>
+          </div>
+        )}
+
+        {paused && !result && (
+          <div className="overlay">
+            <div className="card">
+              <h2>Paused</h2>
+              <button className="btn primary" onClick={() => setPause(false)}>
+                Resume
+              </button>
+              <button className="btn" onClick={onHome}>
+                Quit to menu
+              </button>
+            </div>
+          </div>
+        )}
+
+        {result && (
+          <div className="overlay">
+            <div className={`card result ${result.won ? 'won' : 'lost'}`}>
+              {result.won ? (
+                <>
+                  <div className="result-kicker">Bridge held</div>
+                  <h2>Level {level} cleared!</h2>
+                </>
+              ) : lastSecond ? (
+                <>
+                  <div className="result-kicker">So close 😭</div>
+                  <h2>Defeated at the very last second!</h2>
+                  <p className="boss-left">
+                    The Brute had <b>{Math.max(1, Math.round(result.bossPct))}%</b> health left
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="result-kicker">Overrun</div>
+                  <h2>Your army fell</h2>
+                  <p className="boss-left">Grab more gates and guns, or buy upgrades.</p>
+                </>
+              )}
+              <div className="stats">
+                <div>
+                  <b>{result.peak}</b>
+                  <span>peak army</span>
+                </div>
+                <div>
+                  <b>{result.kills}</b>
+                  <span>zombies</span>
+                </div>
+                <div>
+                  <b className="coin">+{result.coins}</b>
+                  <span>coins</span>
+                </div>
+              </div>
+              {result.won ? (
+                <button className="btn primary" onClick={() => onNext(level + 1)}>
+                  Next level ▶
+                </button>
+              ) : (
+                <button className="btn primary" onClick={() => onNext(level)}>
+                  Try again
+                </button>
+              )}
+              <button className="btn" onClick={onHome}>
+                Upgrades &amp; menu
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
