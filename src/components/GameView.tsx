@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { createGame, progress, runCoins, step, type GameState, type Loadout } from '../engine/game'
+import { BOSS_INFO, createGame, progress, runCoins, step, type GameState, type Loadout } from '../engine/game'
 import { WEAPONS } from '../engine/weapons'
 import { createRenderer } from '../render'
 import { playEvents, setMusicIntense, sfx, startMusic, stopMusic, unlockAudio } from '../audio/sfx'
@@ -15,7 +15,6 @@ interface Hud {
   count: number
   weapon: number
   progress: number
-  bossPct: number
   bossAwake: boolean
 }
 
@@ -38,8 +37,10 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
   const [paused, setPaused] = useState(false)
   const [started, setStarted] = useState(false)
   const startedRef = useRef(false)
-  const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossPct: 100, bossAwake: false })
-  const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; peak: number; kills: number } | null>(null)
+  const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossAwake: false })
+  const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; bossName: string; peak: number; kills: number } | null>(null)
+  // Mini-boss positions, marked on the progress bar.
+  const [miniMarks] = useState(() => gameRef.current.bosses.filter((b) => !b.final).map((b) => Math.min(1, b.z / gameRef.current.arenaZ)))
 
   const setPause = (p: boolean) => {
     pausedRef.current = p
@@ -69,7 +70,6 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
 
     let raf = 0
     let last = performance.now()
-    let acc = 0
     let hudTimer = 0
     let finishedAt = 0
     let resultShown = false
@@ -79,22 +79,25 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
       const s = gameRef.current
       const running = startedRef.current && !pausedRef.current
       if (running) {
-        acc += dt
-        while (acc >= STEP) {
-          step(s, STEP)
-          acc -= STEP
+        // Advance by exactly this frame's time (in ≤1/60 s slices), so every frame moves the world by the
+        // same amount it took to show. A fixed step without interpolation judders, which reads as blur.
+        let remaining = dt
+        while (remaining > 1e-6) {
+          const h = Math.min(STEP, remaining)
+          step(s, h)
+          remaining -= h
         }
         renderer.consume(s.events, s)
         playEvents(s.events)
         s.events.length = 0
-        setMusicIntense(s.boss.awake)
+        setMusicIntense(s.bosses.some((b) => b.awake && !b.dead))
       }
       renderer.draw(s, running ? dt : 0)
 
       hudTimer -= dt
       if (hudTimer <= 0) {
         hudTimer = 0.1
-        setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossPct: (100 * s.boss.hp) / s.boss.maxHp, bossAwake: s.boss.awake })
+        setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossAwake: s.bosses.some((b) => b.awake && !b.dead) })
       }
       if (s.status !== 'playing' && !finishedAt) {
         finishedAt = now
@@ -106,7 +109,11 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
         else sfx.lose()
         const coins = runCoins(s)
         onFinish({ level, won: s.status === 'won', coins })
-        setResult({ won: s.status === 'won', coins, bossPct: (100 * s.boss.hp) / s.boss.maxHp, peak: s.peakSquad, kills: s.kills })
+        // Who were we fighting when it ended? Lets the loss screen say how close it was.
+        const engaged = s.bosses.filter((b) => b.awake && !b.dead)
+        const bossPct = engaged.length ? (100 * engaged.reduce((a, b) => a + b.hp, 0)) / engaged.reduce((a, b) => a + b.maxHp, 0) : 100
+        const bossName = engaged.map((b) => BOSS_INFO[b.kind].name).join(' & ')
+        setResult({ won: s.status === 'won', coins, bossPct, bossName, peak: s.peakSquad, kills: s.kills })
       }
       raf = requestAnimationFrame(frame)
     }
@@ -186,7 +193,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
   }, [])
 
   const weapon = WEAPONS[hud.weapon]
-  const lastSecond = result && !result.won && result.bossPct < 25
+  const lastSecond = result && !result.won && result.bossName && result.bossPct < 25
 
   return (
     <div className="screen game-screen">
@@ -199,6 +206,11 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
             <div className="pill level-pill">Level {level}</div>
             <div className="progress">
               <div className="progress-fill" style={{ width: `${hud.progress * 100}%` }} />
+              {miniMarks.map((m, i) => (
+                <div key={i} className="progress-mini" style={{ left: `${m * 100}%` }} title="Mini-boss">
+                  ☠
+                </div>
+              ))}
               <div className="progress-boss" title="Boss">☠</div>
             </div>
             <MuteButton />
@@ -248,14 +260,16 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
                   <div className="result-kicker">So close 😭</div>
                   <h2>Defeated at the very last second!</h2>
                   <p className="boss-left">
-                    The Brute had <b>{Math.max(1, Math.round(result.bossPct))}%</b> health left
+                    {result.bossName} had <b>{Math.max(1, Math.round(result.bossPct))}%</b> health left
                   </p>
                 </>
               ) : (
                 <>
                   <div className="result-kicker">Overrun</div>
                   <h2>Your army fell</h2>
-                  <p className="boss-left">Grab more gates and guns, or buy upgrades.</p>
+                  <p className="boss-left">
+                    {result.bossName ? `Crushed by ${result.bossName}. ` : ''}Grab more gates and guns, or buy upgrades.
+                  </p>
                 </>
               )}
               <div className="stats">

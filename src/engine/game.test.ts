@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyGate, createGame, step, type GameState } from './game'
+import { BOSS_KINDS, applyGate, createGame, finalBossHealth, step, type GameState } from './game'
 import { WEAPONS } from './weapons'
 
 const DT = 1 / 60
@@ -26,6 +26,9 @@ function smart(s: GameState) {
   }
   const barrel = s.barrels.find((b) => !b.broken && b.z > squad.z && b.z - squad.z < 18)
   if (barrel) return barrel.x
+  // Focus fire on the nearest awake boss.
+  const boss = s.bosses.filter((b) => b.awake && !b.dead).sort((a, b) => a.z - b.z)[0]
+  if (boss) return boss.x
   return 0
 }
 
@@ -100,11 +103,34 @@ describe('levels', () => {
     for (let n = 1; n <= 10; n++) expect(createGame(n, base).barrels.some((b) => b.reward.kind === 'weapon')).toBe(true)
   })
 
-  it('early levels are winnable by playing well, with no upgrades', () => {
-    for (let n = 1; n <= 3; n++) {
-      const s = run(createGame(n, base), smart)
-      expect(s.status, `level ${n}: squad ${s.squad.count}, boss ${Math.round(s.boss.hp)}/${s.boss.maxHp}`).toBe('won')
+  it('level 1 is winnable by playing well with no upgrades; the next few with some', () => {
+    const check = (n: number, up: number) => {
+      const s = run(createGame(n, { startSquad: 8 + up * 3, damageMult: 1 + up * 0.2 }), smart)
+      expect(s.status, `level ${n} up${up}: squad ${s.squad.count}, bosses ${Math.round(100 * finalBossHealth(s))}%`).toBe('won')
     }
+    check(1, 0)
+    check(2, 3)
+    check(3, 3)
+  })
+
+  it('rotates through every boss, adds mini-bosses from level 2 and a second final boss from level 6', () => {
+    const kinds = new Set([1, 2, 3, 4].map((n) => createGame(n, base).bosses.find((b) => b.final)!.kind))
+    expect([...kinds].sort()).toEqual([...BOSS_KINDS].sort())
+    expect(createGame(1, base).bosses.filter((b) => !b.final)).toHaveLength(0)
+    expect(createGame(2, base).bosses.filter((b) => !b.final)).toHaveLength(1)
+    expect(createGame(6, base).bosses.filter((b) => b.final)).toHaveLength(2)
+    expect(createGame(8, base).bosses.filter((b) => !b.final)).toHaveLength(2)
+  })
+
+  it('a mini-boss blocks the bridge until it dies', () => {
+    const s = createGame(2, { startSquad: 400, damageMult: 0 })
+    s.gates = []
+    s.barrels = []
+    s.zombies = []
+    const mini = s.bosses.find((b) => !b.final)!
+    run(s, () => 0, 30)
+    expect(s.squad.z).toBeLessThan(mini.z)
+    expect(mini.dead).toBe(false)
   })
 
   it('standing still in the middle loses on later levels', () => {
@@ -121,11 +147,11 @@ describe('levels', () => {
 describe('balance report', () => {
   it('prints how a smart bot does per level and upgrade tier', () => {
     const rows: string[] = []
-    for (const up of [0, 3, 6])
+    for (const up of [0, 3, 6, 9])
       for (let n = 1; n <= 12; n++) {
-        const s = run(createGame(n, { startSquad: 8 + up * 2, damageMult: 1 + up * 0.15 }), smart)
+        const s = run(createGame(n, { startSquad: 8 + up * 3, damageMult: 1 + up * 0.2 }), smart)
         rows.push(
-          `up${up} L${n} ${s.status.padEnd(4)} squad=${s.squad.count} peak=${s.peakSquad} wpn=${s.squad.weapon} boss=${Math.round((100 * s.boss.hp) / s.boss.maxHp)}% atArena=${s.squad.z >= s.arenaZ} t=${s.time.toFixed(0)}s`,
+          `up${up} L${n} ${s.status.padEnd(4)} squad=${s.squad.count} peak=${s.peakSquad} wpn=${s.squad.weapon} boss=${Math.round(100 * finalBossHealth(s))}% minis=${s.bosses.filter((b) => !b.final && b.dead).length}/${s.bosses.filter((b) => !b.final).length} atArena=${s.squad.z >= s.arenaZ} t=${s.time.toFixed(0)}s`,
         )
       }
     console.log(rows.join('\n'))

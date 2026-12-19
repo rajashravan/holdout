@@ -180,6 +180,14 @@ export const sfx = {
     lfo.stop(t + 1.5)
     hiss(1.2, { freq: 400, q: 1.5, vol: 0.18 })
   },
+  charge() {
+    tone(70, 0.5, { type: 'sawtooth', to: 160, vol: 0.25 })
+    hiss(0.5, { freq: 300, to: 1200, q: 1, vol: 0.2 })
+  },
+  spawn() {
+    hiss(0.3, { freq: 500, to: 150, q: 4, vol: 0.25 })
+    tone(200, 0.25, { type: 'sawtooth', to: 70, vol: 0.1 })
+  },
   bossHit() {
     if (!throttle('bhit', 0.12)) return
     tone(110, 0.08, { type: 'triangle', to: 60, vol: 0.12 })
@@ -261,6 +269,12 @@ export function playEvents(events: GameEvent[]) {
         break
       case 'bossAwake':
         sfx.bossRoar()
+        break
+      case 'bossCharge':
+        sfx.charge()
+        break
+      case 'bossSpawn':
+        sfx.spawn()
         break
       case 'bossStomp':
         sfx.bossStomp()

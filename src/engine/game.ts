@@ -1,4 +1,4 @@
-// The whole simulation: pure data and a fixed-step `step`, so it can be tested and balanced without a canvas.
+// The whole simulation: pure data and a `step(dt)`, so it can be tested and balanced without a canvas.
 // World units: the bridge deck spans x ∈ [-1, 1]; z grows forward along the bridge.
 import { mulberry32 } from './rng'
 import { WEAPONS } from './weapons'
@@ -13,7 +13,6 @@ export const ZOMBIE_WAKE = 28
 export const MAX_SQUAD = 999
 const ZOMBIE_RADIUS = 0.12
 const BARREL_RADIUS = 0.27
-const BOSS_RADIUS = 0.5
 const BOSS_REACH = 1.1
 
 export type Op = 'add' | 'mul'
@@ -21,7 +20,41 @@ export interface Gate { id: number; z: number; x0: number; x1: number; op: Op; v
 export type Reward = { kind: 'weapon' } | { kind: 'troops'; n: number }
 export interface Barrel { id: number; z: number; x: number; hp: number; maxHp: number; reward: Reward; broken: boolean; flash: number }
 export interface Zombie { id: number; z: number; x: number; hp: number; maxHp: number; speed: number; awake: boolean; dead: boolean; look: number; flash: number }
-export interface Boss { z: number; x: number; hp: number; maxHp: number; speed: number; dps: number; awake: boolean; flash: number; attacking: boolean }
+export type BossKind = 'brute' | 'charger' | 'brood' | 'tank'
+export const BOSS_KINDS: BossKind[] = ['brute', 'charger', 'brood', 'tank']
+export const BOSS_INFO: Record<BossKind, { name: string; hp: number; speed: number; dps: number; radius: number; armor: number }> = {
+  /** Walks in, smashes. */
+  brute: { name: 'The Brute', hp: 1, speed: 2.4, dps: 1, radius: 0.5, armor: 0 },
+  /** Slow, then lunges forward every few seconds. */
+  charger: { name: 'The Charger', hp: 0.8, speed: 1.3, dps: 1.3, radius: 0.45, armor: 0 },
+  /** Spits out fresh zombies as she comes. */
+  brood: { name: 'The Broodmother', hp: 0.85, speed: 1.5, dps: 0.8, radius: 0.55, armor: 0 },
+  /** Armored: shrugs off a third of every bullet. */
+  tank: { name: 'The Tank', hp: 1.25, speed: 1.1, dps: 1.6, radius: 0.6, armor: 0.35 },
+}
+export interface Boss {
+  id: number
+  kind: BossKind
+  /** Final bosses end the level; mini-bosses block the bridge mid-level. */
+  final: boolean
+  /** Render and reach scale: 1 for finals, smaller for minis. */
+  size: number
+  z: number
+  x: number
+  homeX: number
+  hp: number
+  maxHp: number
+  speed: number
+  dps: number
+  awake: boolean
+  dead: boolean
+  flash: number
+  attacking: boolean
+  /** Ability clock (charges, spawns). */
+  timer: number
+  /** Seconds left in a charge. */
+  charging: number
+}
 export interface Bullet { x: number; z: number; z0: number; dmg: number; dead: boolean }
 
 export type HitTarget = 'gate' | 'barrel' | 'zombie' | 'boss'
@@ -32,11 +65,13 @@ export type GameEvent =
   | { type: 'hit'; x: number; z: number; y: number; target: HitTarget }
   | { type: 'zombieDie'; x: number; z: number }
   | { type: 'barrelBreak'; x: number; z: number; text: string; weapon: boolean }
-  | { type: 'bossAwake' }
+  | { type: 'bossAwake'; kind: BossKind; final: boolean }
   | { type: 'bossStomp' }
+  | { type: 'bossCharge'; x: number; z: number }
+  | { type: 'bossSpawn'; x: number; z: number }
   | { type: 'barrelCrash'; x: number; z: number; lost: number }
   | { type: 'soldierLost'; x: number; z: number }
-  | { type: 'bossDie'; x: number; z: number }
+  | { type: 'bossDie'; x: number; z: number; final: boolean; size: number }
 
 export interface Loadout {
   startSquad: number
@@ -52,8 +87,9 @@ export interface GameState {
   gates: Gate[]
   barrels: Barrel[]
   zombies: Zombie[]
-  boss: Boss
+  bosses: Boss[]
   bullets: Bullet[]
+  zombieHp: number
   events: GameEvent[]
   status: 'playing' | 'won' | 'lost'
   kills: number
@@ -69,12 +105,12 @@ export function createGame(level: number, loadout: Loadout): GameState {
   const rand = (a: number, b: number) => a + rng() * (b - a)
   const randInt = (a: number, b: number) => Math.floor(rand(a, b + 1))
   let id = 1
-  const length = 150 + level * 12
+  const length = 160 + level * 12
   const arenaZ = length - 26
   const gates: Gate[] = []
   const barrels: Barrel[] = []
   const zombies: Zombie[] = []
-  const zombieHp = 1 + level * 0.4
+  const zombieHp = 1.2 + level * 0.55
 
   const gate = (z: number, x0: number, x1: number, op: Op, value: number) =>
     gates.push({ id: id++, z, x0, x1, op, value, passed: false, flash: 0 })
@@ -100,12 +136,20 @@ export function createGame(level: number, loadout: Loadout): GameState {
     }
   }
   const goodGate = (): [Op, number] => (level > 1 && rng() < 0.18 ? ['mul', 2] : ['add', randInt(5, 9) + level * 2])
-  const badValue = () => -(randInt(6, 12) + level * 3)
+  const badValue = () => -(randInt(7, 13) + Math.round(level * 3.5))
+  // Mini-bosses: one from level 2, two from level 8. Keep their stretch of bridge clear of other set pieces.
+  const minis = level >= 8 ? [0.38, 0.68] : level >= 2 ? [0.55] : []
+  const miniZ = minis.map((f) => Math.round(16 + f * (arenaZ - 28)))
+  const nearMini = (z: number) => miniZ.some((m) => Math.abs(z - m) < 9)
 
   let z = 16
   // Open with a gate choice, then the ad shot (weapon barrel beside a horde), so every level shows both ideas early.
   let index = 0
   while (z < arenaZ - 12) {
+    if (nearMini(z)) {
+      z += 4
+      continue
+    }
     const roll = index === 0 ? 0 : index === 1 ? 0.4 : rng()
     const flip = rng() < 0.5
     const L: [number, number] = [-1, 0]
@@ -119,26 +163,43 @@ export function createGame(level: number, loadout: Loadout): GameState {
     } else if (roll < 0.55) {
       // The ad shot: a barrel in one lane, a horde streaming down the other.
       const bx = flip ? 0.5 : -0.5
-      barrel(z, bx, Math.round(10 + level * 6), index === 1 || rng() < 0.35 ? { kind: 'weapon' } : { kind: 'troops', n: randInt(5, 10) + level * 2 })
+      barrel(z, bx, Math.round(12 + level * 7), index === 1 || rng() < 0.45 ? { kind: 'weapon' } : { kind: 'troops', n: randInt(5, 10) + level * 2 })
       const hx: [number, number] = flip ? [-0.95, -0.05] : [0.05, 0.95]
-      horde(z - 2, hx[0], hx[1], Math.round(6 + level * 1.5))
+      horde(z - 2, hx[0], hx[1], Math.round(7 + level * 2))
     } else if (roll < 0.72) {
-      horde(z, -0.95, 0.95, Math.round(8 + level * 2.5))
+      horde(z, -0.95, 0.95, Math.round(10 + level * 3))
     } else if (roll < 0.86) {
       // One gate across the whole deck: no way around it, so shoot it up first.
-      gate(z, -1, 1, 'add', -(randInt(6, 10) + level * 3))
+      gate(z, -1, 1, 'add', -(randInt(7, 11) + Math.round(level * 3.5)))
     } else {
       const weaponLeft = rng() < 0.5
-      const hp = Math.round(9 + level * 6)
+      const hp = Math.round(11 + level * 7)
       barrel(z, -0.5, hp, weaponLeft ? { kind: 'weapon' } : { kind: 'troops', n: randInt(6, 12) + level * 2 })
       barrel(z, 0.5, hp, weaponLeft ? { kind: 'troops', n: randInt(6, 12) + level * 2 } : { kind: 'weapon' })
     }
     z += rand(13, 17)
     index++
   }
-  horde(length - 9, -0.95, 0.95, 14 + level * 5)
+  horde(length - 9, -0.95, 0.95, 16 + level * 6)
 
-  const bossHp = Math.round(620 * Math.pow(1.45, level - 1))
+  // Bosses rotate by level. From level 6 two final bosses come at once.
+  const baseHp = 1700 * Math.pow(1.36, level - 1)
+  const bosses: Boss[] = []
+  const boss = (kind: BossKind, z: number, x: number, final: boolean, hpMult: number, size: number) => {
+    const info = BOSS_INFO[kind]
+    const hp = Math.round(baseHp * info.hp * hpMult)
+    bosses.push({
+      id: id++, kind, final, size, z, x, homeX: x, hp, maxHp: hp,
+      speed: info.speed, dps: (4 + level * 2) * info.dps * (final ? 1 : 0.6),
+      awake: false, dead: false, flash: 0, attacking: false, timer: 0, charging: 0,
+    })
+  }
+  const finalKind = BOSS_KINDS[(level - 1) % BOSS_KINDS.length]
+  if (level >= 6) {
+    boss(finalKind, length, -0.38, true, 0.62, 0.85)
+    boss(BOSS_KINDS[level % BOSS_KINDS.length], length + 1.5, 0.38, true, 0.62, 0.85)
+  } else boss(finalKind, length, 0, true, 1, 1)
+  miniZ.forEach((mz, i) => boss(BOSS_KINDS[(level + 1 + i) % BOSS_KINDS.length], mz, 0, false, 0.14, 0.62))
   return {
     level,
     length,
@@ -148,8 +209,9 @@ export function createGame(level: number, loadout: Loadout): GameState {
     gates,
     barrels,
     zombies,
-    boss: { z: length, x: 0, hp: bossHp, maxHp: bossHp, speed: 2.4, dps: 4 + level * 2, awake: false, flash: 0, attacking: false },
+    bosses,
     bullets: [],
+    zombieHp,
     events: [],
     status: 'playing',
     kills: 0,
@@ -226,16 +288,13 @@ function moveBullet(s: GameState, b: Bullet, dt: number) {
           s.events.push({ type: 'zombieDie', x: zb.x, z: zb.z })
         }
       })
-  const boss = s.boss
-  if (boss.hp > 0 && Math.abs(boss.x - b.x) < BOSS_RADIUS)
-    consider(boss.z, 'boss', () => {
-      boss.hp = Math.max(0, boss.hp - b.dmg)
-      boss.flash = 1
-      if (boss.hp <= 0) {
-        s.events.push({ type: 'bossDie', x: boss.x, z: boss.z })
-        s.status = 'won'
-      }
-    })
+  for (const boss of s.bosses)
+    if (!boss.dead && Math.abs(boss.x - b.x) < BOSS_INFO[boss.kind].radius * boss.size)
+      consider(boss.z, 'boss', () => {
+        boss.hp = Math.max(0, boss.hp - b.dmg * (1 - BOSS_INFO[boss.kind].armor))
+        boss.flash = 1
+        if (boss.hp <= 0) killBoss(s, boss)
+      })
   if (hit) {
     hit()
     b.dead = true
@@ -244,6 +303,13 @@ function moveBullet(s: GameState, b: Bullet, dt: number) {
   }
   b.z = to
   if (b.z - b.z0 > BULLET_RANGE) b.dead = true
+}
+
+function killBoss(s: GameState, boss: Boss) {
+  boss.dead = true
+  boss.attacking = false
+  s.events.push({ type: 'bossDie', x: boss.x, z: boss.z, final: boss.final, size: boss.size })
+  if (s.bosses.every((b) => !b.final || b.dead)) s.status = 'won'
 }
 
 function breakBarrel(s: GameState, br: Barrel) {
@@ -263,7 +329,7 @@ function breakBarrel(s: GameState, br: Barrel) {
 export function step(s: GameState, dt: number) {
   if (s.status !== 'playing') return
   s.time += dt
-  const { squad, boss } = s
+  const { squad } = s
   const half = squadHalfWidth(squad.count)
 
   // Steer toward the target, at a capped lateral speed.
@@ -272,7 +338,9 @@ export function step(s: GameState, dt: number) {
   squad.x += Math.sign(dx) * Math.min(Math.abs(dx), LATERAL_SPEED * dt)
 
   const prevZ = squad.z
-  squad.z = Math.min(s.arenaZ, squad.z + SQUAD_SPEED * dt)
+  // While a boss is up, the squad holds its ground and fights; it can't walk past one.
+  const standoff = s.bosses.some((b) => b.awake && !b.dead)
+  if (!standoff) squad.z = Math.min(s.arenaZ, squad.z + SQUAD_SPEED * dt)
 
   // Gates: walk through one, take its number.
   for (const g of s.gates) {
@@ -318,27 +386,7 @@ export function step(s: GameState, dt: number) {
   }
   if (s.zombies.length > 400 || s.time % 2 < dt) s.zombies = s.zombies.filter((z) => !z.dead || z.z > squad.z - 2)
 
-  // The boss walks in once the squad reaches the arena, then crushes soldiers on contact.
-  boss.flash = Math.max(0, boss.flash - dt * 6)
-  if (!boss.awake && squad.z >= s.arenaZ - 12) {
-    boss.awake = true
-    s.events.push({ type: 'bossAwake' })
-  }
-  if (boss.awake && boss.hp > 0) {
-    const gap = boss.z - squad.z
-    boss.x += Math.sign(squad.x - boss.x) * Math.min(Math.abs(squad.x - boss.x), 0.6 * dt)
-    boss.attacking = gap <= BOSS_REACH
-    if (!boss.attacking) boss.z -= boss.speed * dt
-    else {
-      squad.bossDrain += boss.dps * dt
-      const n = Math.floor(squad.bossDrain)
-      if (n > 0) {
-        squad.bossDrain -= n
-        loseSoldiers(s, n)
-        s.events.push({ type: 'bossStomp' })
-      }
-    }
-  }
+  stepBosses(s, dt)
 
   // Shoot.
   squad.fireTimer -= dt
@@ -352,5 +400,69 @@ export function step(s: GameState, dt: number) {
   if (s.squad.count <= 0) s.status = 'lost'
 }
 
+function stepBosses(s: GameState, dt: number) {
+  const { squad } = s
+  const finalsAlive = s.bosses.filter((b) => b.final && !b.dead).length
+  for (const boss of s.bosses) {
+    if (boss.dead) continue
+    boss.flash = Math.max(0, boss.flash - dt * 6)
+    const gap = boss.z - squad.z
+    if (!boss.awake && (boss.final ? squad.z >= s.arenaZ - 12 : gap < 18)) {
+      boss.awake = true
+      s.events.push({ type: 'bossAwake', kind: boss.kind, final: boss.final })
+    }
+    if (!boss.awake) continue
+    // A lone boss tracks the squad sideways; a pair holds its lanes so both can be targeted.
+    const tx = boss.final && finalsAlive > 1 ? boss.homeX : squad.x
+    boss.x += Math.sign(tx - boss.x) * Math.min(Math.abs(tx - boss.x), 0.6 * dt)
+    const reach = BOSS_REACH * boss.size
+    boss.attacking = gap <= reach + 0.05 && gap > -1 // tolerance: the squad halts exactly at `reach`
+    boss.timer += dt
+    if (boss.kind === 'charger' && !boss.attacking && boss.charging <= 0 && boss.timer > 2.6 && gap > 3) {
+      boss.timer = 0
+      boss.charging = 0.6
+      s.events.push({ type: 'bossCharge', x: boss.x, z: boss.z })
+    }
+    if (boss.kind === 'brood' && boss.timer > 2.2 && gap > 2.5) {
+      boss.timer = 0
+      for (let i = 0; i < 3 + Math.floor(s.level / 3); i++)
+        s.zombies.push({
+          id: 100000 + Math.floor(s.time * 1000) + i,
+          z: boss.z - 0.6 * boss.size - i * 0.15,
+          x: Math.max(-0.9, Math.min(0.9, boss.x + (i - 1) * 0.3)),
+          hp: s.zombieHp,
+          maxHp: s.zombieHp,
+          speed: 1.4,
+          awake: true,
+          dead: false,
+          look: i * 3,
+          flash: 0,
+        })
+      s.events.push({ type: 'bossSpawn', x: boss.x, z: boss.z })
+    }
+    if (!boss.attacking) {
+      const speed = boss.charging > 0 ? 8 : boss.speed
+      boss.z = Math.max(squad.z + reach, boss.z - speed * dt)
+      boss.charging = Math.max(0, boss.charging - dt)
+    } else {
+      boss.charging = 0
+      squad.bossDrain += boss.dps * dt
+      const n = Math.floor(squad.bossDrain)
+      if (n > 0) {
+        squad.bossDrain -= n
+        loseSoldiers(s, n)
+        s.events.push({ type: 'bossStomp' })
+      }
+    }
+  }
+}
+
+/** The bosses that end the level, and how much health they have left together (0..1). */
+export function finalBossHealth(s: GameState) {
+  const finals = s.bosses.filter((b) => b.final)
+  return finals.reduce((a, b) => a + b.hp, 0) / finals.reduce((a, b) => a + b.maxHp, 0)
+}
+
 /** Coins for a finished run. */
-export const runCoins = (s: GameState) => s.kills + (s.status === 'won' ? 40 + s.level * 15 : 0)
+export const runCoins = (s: GameState) =>
+  s.kills + s.bosses.filter((b) => b.dead && !b.final).length * (20 + s.level * 5) + (s.status === 'won' ? 50 + s.level * 20 : 0)

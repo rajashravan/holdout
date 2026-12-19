@@ -17,7 +17,7 @@ app.whenReady().then(async () => {
     console.log('saved', name)
   }
   const key = (type, k) => js(`window.dispatchEvent(new KeyboardEvent('${type}', { key: '${k}' }))`)
-  await js(`localStorage.setItem('holdout-save-v1', JSON.stringify({ level: Number(${JSON.stringify(process.env.LEVEL || '1')}), coins: 260, best: 0, recruits: 1, firepower: 0 }))`)
+  await js(`localStorage.setItem('holdout-save-v1', JSON.stringify({ level: Number(${JSON.stringify(process.env.LEVEL || '1')}), coins: 260, best: 0, recruits: Number(${JSON.stringify(process.env.UP || '1')}), firepower: Number(${JSON.stringify(process.env.UP || '0')}) }))`)
   await win.reload()
   await sleep(700)
   await snap('0-home')
@@ -37,11 +37,11 @@ app.whenReady().then(async () => {
   await snap('2-run')
   await sleep(2500)
   await snap('3-run')
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 90; i++) {
     await sleep(1000)
     const done = await js(`!!document.querySelector('.result')`)
     const boss = await js(`!!document.querySelector('.progress-fill') && parseFloat(document.querySelector('.progress-fill').style.width) > 99`)
-    if (boss && i % 3 === 0) await snap('4-boss-' + i)
+    if ((boss && i % 3 === 0) || (process.env.EVERY && i % Number(process.env.EVERY) === 0)) await snap('4-t' + String(i).padStart(2, '0'))
     if (done) break
   }
   await sleep(600)

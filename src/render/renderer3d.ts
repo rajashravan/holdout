@@ -1,8 +1,9 @@
 // WebGL renderer: real 3D with instanced meshes so a 60-soldier squad and a 300-zombie horde cost a few draw calls.
 // Engine coords (x, z forward, y up) map to three as (x, y, -z): the camera looks down -z.
 import * as THREE from 'three'
-import { squadHalfWidth, type GameEvent, type GameState } from '../engine/game'
+import { SQUAD_SPEED, squadHalfWidth, type Boss, type BossKind, type GameEvent, type GameState } from '../engine/game'
 import { WEAPONS } from '../engine/weapons'
+import { drawBossBars } from './hud'
 import * as M from './models'
 import { Label, endGrainTexture, plankTexture, softDot, staveTexture } from './textures'
 
@@ -31,6 +32,22 @@ interface Debris { x: number; y: number; z: number; vx: number; vy: number; vz: 
 interface Corpse { x: number; z: number; t: number; look: number; skin: number; dir: number }
 interface Floater { x: number; y: number; z: number; text: string; color: string; life: number; size: number }
 interface GateView { group: THREE.Group; panel: THREE.Mesh; panelMat: THREE.MeshBasicMaterial; label: Label; sign: number }
+interface BossView {
+  group: THREE.Group
+  body: THREE.Group
+  armL: THREE.Object3D
+  armR: THREE.Object3D
+  legL: THREE.Object3D
+  legR: THREE.Object3D
+  mats: THREE.MeshLambertMaterial[]
+  death: number
+}
+const BOSS_LOOK: Record<BossKind, { skin: string; shirt: string; belly: [number, number, number] }> = {
+  brute: { skin: '#86a070', shirt: '#6a3d7e', belly: [1.45, 1.1, 1.3] },
+  charger: { skin: '#9aa06a', shirt: '#a8322c', belly: [1.15, 1.2, 1.1] },
+  brood: { skin: '#a6a874', shirt: '#8c9a3a', belly: [1.9, 1.25, 1.9] },
+  tank: { skin: '#7d8f6c', shirt: '#4f5660', belly: [1.6, 1.15, 1.5] },
+}
 interface BarrelView { group: THREE.Group; body: THREE.Group; label: Label; reward: THREE.Object3D; ring: THREE.Mesh; hpShown: number }
 
 // Scratch objects, reused every frame to avoid garbage.
@@ -59,6 +76,7 @@ export class Renderer3D {
   private W = 1
   private H = 1
   private pixelRatio: number
+  private maxPixelRatio: number
   private slowTime = 0
   private time = 0
   private camX = 0
@@ -78,8 +96,21 @@ export class Renderer3D {
   private bulletMat!: THREE.MeshBasicMaterial
   private fxMesh!: THREE.InstancedMesh
   private debrisMesh!: THREE.InstancedMesh
-  private boss!: THREE.Group
-  private bossParts!: { body: THREE.Group; armL: THREE.Object3D; armR: THREE.Object3D; legL: THREE.Object3D; legR: THREE.Object3D; mats: THREE.MeshLambertMaterial[] }
+  private bosses = new Map<number, BossView>()
+  private bossRes!: {
+    legGeo: THREE.BufferGeometry
+    legMat: THREE.Material
+    fist: THREE.BufferGeometry
+    eye: THREE.BufferGeometry
+    eyeMat: THREE.Material
+    horn: THREE.BufferGeometry
+    boneMat: THREE.Material
+    pad: THREE.BufferGeometry
+    helm: THREE.BufferGeometry
+    metalMat: THREE.Material
+    pustule: THREE.BufferGeometry
+    pustuleMat: THREE.Material
+  }
   private sky!: THREE.Mesh
   private mountains!: THREE.Group
 
@@ -103,13 +134,14 @@ export class Renderer3D {
   private lastWeapon = 0
   private sinceShot = 1
   private volley = false
+  private squadVz = SQUAD_SPEED
+  private lastSquadZ = 0
   private fx: Fx[] = []
   private debris: Debris[] = []
   private corpses: Corpse[] = []
   private floaters: Floater[] = []
   private gates = new Map<number, GateView>()
   private barrels = new Map<number, BarrelView>()
-  private bossDeath = -1
 
   constructor(
     glCanvas: HTMLCanvasElement,
@@ -118,6 +150,7 @@ export class Renderer3D {
   ) {
     const dpr = window.devicePixelRatio || 1
     this.pixelRatio = Math.min(dpr, 2)
+    this.maxPixelRatio = this.pixelRatio
     this.gl = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: dpr < 2, powerPreference: 'high-performance' })
     this.gl.setPixelRatio(this.pixelRatio)
     this.gl.outputColorSpace = THREE.SRGBColorSpace
@@ -340,49 +373,21 @@ export class Renderer3D {
       scene.add(mesh)
     }
 
-    // The Brute: zombie parts, scaled up, as a normal group (there's only one).
-    const bossSkin = this.keep(new THREE.MeshLambertMaterial({ vertexColors: true, color: '#86a070' }))
-    const bossShirt = this.keep(new THREE.MeshLambertMaterial({ vertexColors: true, color: '#6a3d7e' }))
-    const bossLeg = this.keep(new THREE.MeshLambertMaterial({ vertexColors: true }))
-    const bossLegGeo = this.keep(M.leg('#6b5240', '#2e2620'))
-    const skinGeo = this.zSkin.geometry
-    const boss = new THREE.Group()
-    const body = new THREE.Group()
-    const head = new THREE.Mesh(skinGeo, bossSkin)
-    const shirt = new THREE.Mesh(this.zShirt.geometry, bossShirt)
-    shirt.scale.set(1.45, 1.1, 1.3)
-    shirt.position.y = -0.06
-    body.add(head, shirt)
-    // Arms are part of the skin mesh; add big fists that swing for the smash.
-    const fistGeo = this.keep(new THREE.SphereGeometry(0.11, 10, 8))
-    const fistMat = this.keep(new THREE.MeshLambertMaterial({ color: '#86a070' }))
-    const armL = new THREE.Group()
-    const armR = new THREE.Group()
-    for (const [arm, x] of [[armL, -0.27], [armR, 0.27]] as const) {
-      const fist = new THREE.Mesh(fistGeo, fistMat)
-      fist.position.set(0, -0.05, 0.36)
-      arm.add(fist)
-      arm.position.set(x, 0.64, 0)
-      body.add(arm)
+    // Bosses are built per boss (see makeBoss) from these shared parts.
+    this.bossRes = {
+      legGeo: this.keep(M.leg('#6b5240', '#2e2620')),
+      legMat: vc,
+      fist: this.keep(new THREE.SphereGeometry(0.11, 10, 8)),
+      eye: this.keep(new THREE.SphereGeometry(0.035, 8, 6)),
+      eyeMat: this.keep(new THREE.MeshBasicMaterial({ color: '#ffe45a', fog: false })),
+      horn: this.keep(new THREE.ConeGeometry(0.05, 0.22, 8)),
+      boneMat: this.keep(new THREE.MeshLambertMaterial({ color: '#efe6cf' })),
+      pad: this.keep(new THREE.BoxGeometry(0.2, 0.1, 0.24)),
+      helm: this.keep(new THREE.SphereGeometry(0.23, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2)),
+      metalMat: this.keep(new THREE.MeshLambertMaterial({ color: '#8d949e', emissive: '#111418' })),
+      pustule: this.keep(new THREE.SphereGeometry(0.05, 8, 6)),
+      pustuleMat: this.keep(new THREE.MeshBasicMaterial({ color: '#c8ff5a', fog: false })),
     }
-    const eyeMat = this.keep(new THREE.MeshBasicMaterial({ color: '#ffe45a', fog: false }))
-    const eyeGeo = this.keep(new THREE.SphereGeometry(0.035, 8, 6))
-    for (const x of [-0.075, 0.075]) {
-      const eye = new THREE.Mesh(eyeGeo, eyeMat)
-      eye.position.set(x, 0.93, 0.19)
-      body.add(eye)
-    }
-    const legL = new THREE.Mesh(bossLegGeo, bossLeg)
-    const legR = new THREE.Mesh(bossLegGeo, bossLeg)
-    legL.position.set(-0.1, 0.36, 0)
-    legR.position.set(0.1, 0.36, 0)
-    legL.scale.set(1.4, 1, 1.4)
-    legR.scale.set(1.4, 1, 1.4)
-    boss.add(body, legL, legR)
-    boss.visible = false
-    scene.add(boss)
-    this.boss = boss
-    this.bossParts = { body, armL, armR, legL, legR, mats: [bossSkin, bossShirt] }
 
     // Shared bits for gates and barrels.
     const staves = this.keep(staveTexture())
@@ -444,19 +449,32 @@ export class Renderer3D {
         case 'bossStomp':
           this.shake = Math.max(this.shake, 0.45)
           break
-        case 'bossDie':
-          this.bossDeath = 0
-          this.shake = 1
-          for (let i = 0; i < 8; i++) this.glow(e.x + (Math.random() - 0.5) * 1.5, 0.5 + Math.random() * 1.5, e.z, 2 + Math.random() * 2, 0.7, i % 2 ? '#ffd36a' : '#ff8a3a')
-          this.chips(e.x, 1, e.z, 40, '#6fbf4a', 0.1)
+        case 'bossDie': {
+          this.shake = e.final ? 1 : 0.7
+          const k = e.size
+          for (let i = 0; i < 8; i++) this.glow(e.x + (Math.random() - 0.5) * 1.5 * k, (0.5 + Math.random() * 1.5) * k, e.z, (2 + Math.random() * 2) * k, 0.7, i % 2 ? '#ffd36a' : '#ff8a3a')
+          this.chips(e.x, k, e.z, Math.round(40 * k), '#6fbf4a', 0.1)
+          if (!e.final) this.floaters.push({ x: e.x, y: 1.6, z: e.z, text: 'MINI-BOSS DOWN!', color: '#ffe27a', life: 1.6, size: 30 })
+          break
+        }
+        case 'bossCharge':
+          this.shake = Math.max(this.shake, 0.3)
+          for (let i = 0; i < 6; i++) this.glow(e.x + (Math.random() - 0.5), 0.3, e.z, 0.8, 0.5, '#c9b28a', 1.5, 0.5)
+          break
+        case 'bossSpawn':
+          this.chips(e.x, 0.8, e.z - 0.5, 10, '#8fbf3a', 0.07)
+          this.glow(e.x, 0.8, e.z - 0.5, 1.2, 0.4, '#b8ff5a')
+          break
+        case 'bossAwake':
+          if (e.final) this.shake = Math.max(this.shake, 0.5)
           break
       }
     }
   }
 
-  private glow(x: number, y: number, z: number, size: number, life: number, color: string, grow = 1.5, vy = 0) {
+  private glow(x: number, y: number, z: number, size: number, life: number, color: string, grow = 1.5, vy = 0, vz = 0) {
     if (this.fx.length >= MAX_FX) this.fx.shift()
-    this.fx.push({ x, y, z, vx: 0, vy, vz: 0, size, grow, life, max: life, color: new THREE.Color(color) })
+    this.fx.push({ x, y, z, vx: 0, vy, vz, size, grow, life, max: life, color: new THREE.Color(color) })
   }
 
   private spark(x: number, y: number, z: number, color: string) {
@@ -510,7 +528,7 @@ export class Renderer3D {
     this.drawSquad(s, dt, shadow)
     this.volley = false
     this.drawZombies(s, dt, shadow)
-    this.drawBoss(s, dt, shadow)
+    this.drawBosses(s, dt, shadow)
     this.drawGates(s)
     this.drawBarrels(s, shadow)
     this.drawBullets(s)
@@ -524,13 +542,17 @@ export class Renderer3D {
     this.drawOverlay(s, dt)
   }
 
-  /** Drop resolution if the device can't keep up (phones with 3x screens). */
+  /**
+   * Drop resolution only if the device is genuinely struggling: under ~24fps for a few seconds, after the first
+   * seconds of shader warm-up. A phone in Low Power Mode runs at a steady 30fps, which is fine and must not blur.
+   */
   private adaptResolution(dt: number) {
-    if (dt <= 0) return
-    if (dt > 1 / 42) this.slowTime += dt
-    else this.slowTime = Math.max(0, this.slowTime - dt * 0.5)
-    if (this.slowTime > 1.5 && this.pixelRatio > 1) {
-      this.pixelRatio = Math.max(1, this.pixelRatio - 0.25)
+    if (dt <= 0 || this.time < 3) return
+    if (dt > 1 / 24) this.slowTime += dt
+    else this.slowTime = Math.max(0, this.slowTime - dt)
+    const floor = Math.min(1.5, this.maxPixelRatio)
+    if (this.slowTime > 3 && this.pixelRatio > floor) {
+      this.pixelRatio = Math.max(floor, this.pixelRatio - 0.25)
       this.gl.setPixelRatio(this.pixelRatio)
       this.gl.setSize(this.W, this.H, false)
       this.slowTime = 0
@@ -539,6 +561,9 @@ export class Renderer3D {
 
   private drawSquad(s: GameState, dt: number, shadow: (x: number, z: number, size: number) => void) {
     const { squad } = s
+    // Effects attached to the squad move with it, so they don't drift back toward the camera and bloom.
+    this.squadVz = dt > 0 ? (squad.z - this.lastSquadZ) / dt : 0
+    this.lastSquadZ = squad.z
     const n = Math.min(squad.count, MAX_SOLDIERS)
     const half = squadHalfWidth(squad.count)
     const scale = 0.44 - Math.min(1, n / 60) * 0.12
@@ -547,14 +572,14 @@ export class Renderer3D {
     if (n < this.squadSlots.length) {
       for (let i = n; i < this.squadSlots.length; i++) {
         const sl = this.squadSlots[i]
-        this.glow(sl.x, 0.25, sl.z, 0.32, 0.5, '#6c7a8c', 1.2, 0.8)
+        this.glow(sl.x, 0.25, sl.z, 0.32, 0.5, '#6c7a8c', 1.2, 0.8, this.squadVz)
         this.chips(sl.x, 0.2, sl.z, 3, '#2f78e6', 0.045)
       }
       this.squadSlots.length = n
     }
     if (squad.weapon !== this.lastWeapon) {
       this.lastWeapon = squad.weapon
-      this.squadSlots.forEach((sl, i) => i % 4 === 0 && this.glow(sl.x, 0.3, sl.z, 0.45, 0.45, WEAPONS[squad.weapon].color))
+      this.squadSlots.forEach((sl, i) => i % 4 === 0 && this.glow(sl.x, 0.3, sl.z, 0.45, 0.45, WEAPONS[squad.weapon].color, 1.5, 0, this.squadVz))
     }
     const gained = squad.count > this.lastCount
     this.lastCount = squad.count
@@ -574,7 +599,7 @@ export class Renderer3D {
       if (!sl) {
         sl = { x: tx, z: tz, scale: gained ? 0 : 1 }
         this.squadSlots[i] = sl
-        if (gained && i % 3 === 0) this.glow(tx, 0.2, tz, 0.4, 0.35, '#9fe8ff')
+        if (gained && i % 3 === 0) this.glow(tx, 0.2, tz, 0.4, 0.35, '#9fe8ff', 1.5, 0, this.squadVz)
       }
       const k = Math.min(1, dt * 10)
       sl.x += (tx - sl.x) * k
@@ -661,36 +686,122 @@ export class Renderer3D {
     if (this.zLegs.instanceColor) this.zLegs.instanceColor.needsUpdate = true
   }
 
-  private drawBoss(s: GameState, dt: number, shadow: (x: number, z: number, size: number) => void) {
-    const b = s.boss
-    const dz = b.z - (s.squad.z - CAM_BACK)
-    const dying = this.bossDeath >= 0
-    this.boss.visible = (b.hp > 0 || dying) && dz < VIEW_DIST
-    if (!this.boss.visible) return
-    const size = 2.3
-    const P = this.bossParts
-    let fall = 0
-    let sink = 0
-    if (dying) {
-      this.bossDeath += dt
-      fall = Math.min(1, this.bossDeath / 0.8) * (Math.PI / 2) * 0.9
-      sink = Math.max(0, this.bossDeath - 1) * 1.2
-      if (sink > 3) this.boss.visible = false
+  private makeBoss(b: Boss): BossView {
+    const R = this.bossRes
+    const look = BOSS_LOOK[b.kind]
+    const skin = new THREE.MeshLambertMaterial({ vertexColors: true, color: look.skin })
+    const shirtMat = new THREE.MeshLambertMaterial({ vertexColors: true, color: look.shirt })
+    const fistMat = new THREE.MeshLambertMaterial({ color: look.skin })
+    const group = new THREE.Group()
+    const body = new THREE.Group()
+    const shirt = new THREE.Mesh(this.zShirt.geometry, shirtMat)
+    shirt.scale.set(...look.belly)
+    shirt.position.y = -0.06
+    body.add(new THREE.Mesh(this.zSkin.geometry, skin), shirt)
+    const armL = new THREE.Group()
+    const armR = new THREE.Group()
+    for (const [arm, x] of [[armL, -0.27], [armR, 0.27]] as const) {
+      const fist = new THREE.Mesh(R.fist, fistMat)
+      fist.position.set(0, -0.05, 0.36)
+      if (b.kind === 'tank') fist.scale.setScalar(1.4)
+      arm.add(fist)
+      arm.position.set(x, 0.64, 0)
+      body.add(arm)
     }
-    const walk = b.awake && !b.attacking && !dying
-    const ph = this.time * 4.5
-    this.boss.position.set(b.x, -sink, -b.z)
-    this.boss.rotation.set(-fall, 0, walk ? Math.sin(ph) * 0.06 : 0)
-    this.boss.scale.setScalar(size)
-    P.legL.rotation.x = walk ? Math.sin(ph) * 0.45 : 0
-    P.legR.rotation.x = walk ? -Math.sin(ph) * 0.45 : 0
-    // Smash: both fists lift, then slam.
-    const smash = b.attacking && !dying ? Math.max(0, Math.sin(this.time * 9)) : 0
-    P.armL.rotation.x = -smash * 1.1
-    P.armR.rotation.x = -smash * 1.1
-    P.body.position.y = walk ? Math.abs(Math.sin(ph)) * 0.04 : 0
-    for (const m of P.mats) m.emissive.setScalar(b.flash * 0.45)
-    if (sink < 0.2) shadow(b.x, b.z, size * 0.8)
+    for (const x of [-0.075, 0.075]) {
+      const eye = new THREE.Mesh(R.eye, R.eyeMat)
+      eye.position.set(x, 0.93, 0.19)
+      body.add(eye)
+    }
+    if (b.kind === 'charger')
+      for (const side of [-1, 1]) {
+        const horn = new THREE.Mesh(R.horn, R.boneMat)
+        horn.position.set(side * 0.13, 1.08, 0.04)
+        horn.rotation.z = -side * 0.6
+        body.add(horn)
+      }
+    if (b.kind === 'tank') {
+      const helm = new THREE.Mesh(R.helm, R.metalMat)
+      helm.position.y = 0.92
+      body.add(helm)
+      for (const side of [-1, 1]) {
+        const pad = new THREE.Mesh(R.pad, R.metalMat)
+        pad.position.set(side * 0.27, 0.74, 0)
+        pad.rotation.z = -side * 0.35
+        body.add(pad)
+      }
+    }
+    if (b.kind === 'brood')
+      for (let i = 0; i < 7; i++) {
+        const p = new THREE.Mesh(R.pustule, R.pustuleMat)
+        const a = (i / 7) * Math.PI * 1.6 - Math.PI * 0.3
+        p.position.set(Math.sin(a) * 0.36, 0.42 + (i % 3) * 0.09, Math.cos(a) * 0.3)
+        p.scale.setScalar(0.8 + (i % 3) * 0.3)
+        body.add(p)
+      }
+    const legL = new THREE.Mesh(R.legGeo, R.legMat)
+    const legR = new THREE.Mesh(R.legGeo, R.legMat)
+    legL.position.set(-0.1, 0.36, 0)
+    legR.position.set(0.1, 0.36, 0)
+    const legW = b.kind === 'tank' || b.kind === 'brood' ? 1.7 : 1.4
+    legL.scale.set(legW, 1, legW)
+    legR.scale.set(legW, 1, legW)
+    group.add(body, legL, legR)
+    this.scene.add(group)
+    const view: BossView = { group, body, armL, armR, legL, legR, mats: [skin, shirtMat, fistMat], death: -1 }
+    this.bosses.set(b.id, view)
+    return view
+  }
+
+  private removeBoss(id: number, v: BossView) {
+    this.scene.remove(v.group)
+    for (const m of v.mats) m.dispose()
+    this.bosses.delete(id)
+  }
+
+  private drawBosses(s: GameState, dt: number, shadow: (x: number, z: number, size: number) => void) {
+    const camZ = s.squad.z - CAM_BACK
+    for (const b of s.bosses) {
+      const dz = b.z - camZ
+      let v = this.bosses.get(b.id)
+      if (!v) {
+        if (b.dead || dz > VIEW_DIST + 4) continue
+        v = this.makeBoss(b)
+      }
+      if (b.dead && v.death < 0) v.death = 0
+      const size = 2.3 * b.size
+      let fall = 0
+      let sink = 0
+      if (v.death >= 0) {
+        v.death += dt
+        fall = Math.min(1, v.death / 0.8) * (Math.PI / 2) * 0.9
+        sink = Math.max(0, v.death - 1) * 1.2
+        if (sink > 3 * b.size) {
+          this.removeBoss(b.id, v)
+          continue
+        }
+      }
+      const alive = v.death < 0
+      const walk = b.awake && !b.attacking && alive
+      const charging = b.charging > 0 && alive
+      const ph = this.time * (charging ? 12 : 4.5) + b.id
+      v.group.position.set(b.x, -sink, -b.z)
+      // Chargers lean into the run; everyone else sways.
+      v.group.rotation.set(-fall + (charging ? 0.35 : 0), 0, walk ? Math.sin(ph) * 0.06 : 0)
+      v.group.scale.setScalar(size)
+      const stride = charging ? 0.8 : 0.45
+      v.legL.rotation.x = walk ? Math.sin(ph) * stride : 0
+      v.legR.rotation.x = walk ? -Math.sin(ph) * stride : 0
+      const smash = b.attacking && alive ? Math.max(0, Math.sin(this.time * 9 + b.id)) : 0
+      v.armL.rotation.x = -smash * 1.1
+      v.armR.rotation.x = -smash * 1.1
+      v.body.position.y = walk ? Math.abs(Math.sin(ph)) * 0.04 : 0
+      // The Broodmother pulses before she spawns.
+      if (b.kind === 'brood' && alive) v.body.scale.setScalar(1 + Math.max(0, b.timer - 1.7) * 0.15)
+      for (const m of v.mats) m.emissive.setScalar(b.flash * 0.45)
+      if (sink < 0.2) shadow(b.x, b.z, size * 0.8)
+      if (charging && Math.random() < 0.3) this.glow(b.x + (Math.random() - 0.5) * 0.6, 0.1, b.z + 0.3, 0.5, 0.4, '#c9b28a', 1.5, 0.4)
+    }
   }
 
   private drawGates(s: GameState) {
@@ -740,7 +851,7 @@ export class Renderer3D {
     const panel = new THREE.Mesh(r.plane, panelMat)
     panel.position.y = 0.58
     group.add(panel)
-    const label = new Label(256, 128)
+    const label = new Label(512, 256)
     const lw = Math.min(w * 0.85, 1.4)
     const text = new THREE.Mesh(r.plane, new THREE.MeshBasicMaterial({ map: label.texture, transparent: true, depthWrite: false }))
     text.scale.set(lw, lw / 2, 1)
@@ -807,7 +918,7 @@ export class Renderer3D {
     body.add(new THREE.Mesh(r.barrel, r.barrelMats), new THREE.Mesh(r.hoops, r.hoopMat))
     body.scale.setScalar(1.2)
     group.add(body)
-    const label = new Label(256, 128)
+    const label = new Label(512, 256)
     const lm = new THREE.MeshBasicMaterial({ map: label.texture, transparent: true, depthWrite: false })
     const text = new THREE.Mesh(r.plane, lm)
     text.userData.own = true
@@ -822,7 +933,7 @@ export class Renderer3D {
       reward.userData.own = true
       reward.scale.setScalar(0.85)
     } else {
-      const tl = new Label(256, 128)
+      const tl = new Label(512, 256)
       tl.draw(`+${b.reward.n}`, '#8dff7a')
       const tm = new THREE.MeshBasicMaterial({ map: tl.texture, transparent: true, depthWrite: false })
       reward = new THREE.Mesh(r.plane, tm)
@@ -973,20 +1084,7 @@ export class Renderer3D {
     g.globalAlpha = 1
     this.floaters = this.floaters.filter((f) => f.life > 0)
 
-    if (s.boss.awake && s.boss.hp > 0) {
-      const w = Math.min(this.W * 0.6, 320)
-      const x = (this.W - w) / 2
-      const y = 96
-      roundRect(g, x - 3, y - 3, w + 6, 18, 9)
-      g.fillStyle = 'rgba(0,0,0,0.55)'
-      g.fill()
-      roundRect(g, x, y, Math.max(0, (w * s.boss.hp) / s.boss.maxHp), 12, 6)
-      g.fillStyle = '#e2463a'
-      g.fill()
-      g.font = '800 12px Inter, system-ui, sans-serif'
-      g.fillStyle = '#fff'
-      g.fillText('THE BRUTE', this.W / 2, y - 10)
-    }
+    drawBossBars(g, s, this.W)
   }
 
   dispose() {

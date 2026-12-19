@@ -1,6 +1,7 @@
 // Draws a GameState onto a 2D canvas with a simple perspective camera behind the squad.
-import { squadHalfWidth, type GameEvent, type GameState, type Zombie } from '../engine/game'
+import { squadHalfWidth, type Boss, type GameEvent, type GameState, type Zombie } from '../engine/game'
 import { WEAPONS } from '../engine/weapons'
+import { drawBossBars, roundRect } from './hud'
 
 const CAM_BACK = 4.6 // camera sits this far behind the squad
 const DRAW_DIST = 60
@@ -157,9 +158,9 @@ export class Renderer2D {
       const dz = zb.z - this.camZ
       if (!zb.dead && dz > near && dz < DRAW_DIST) items.push({ dz, draw: () => this.drawZombie(zb) })
     }
-    if (s.boss.hp > 0) {
-      const dz = s.boss.z - this.camZ
-      if (dz > near && dz < DRAW_DIST) items.push({ dz, draw: () => this.drawBoss(s) })
+    for (const b of s.bosses) {
+      const dz = b.z - this.camZ
+      if (!b.dead && dz > near && dz < DRAW_DIST) items.push({ dz, draw: () => this.drawBoss(b) })
     }
     for (const p of this.squadPositions(s)) items.push({ dz: p.z - this.camZ, draw: () => this.drawSoldier(p.x, p.z, p.i, s) })
     items.sort((a, b) => b.dz - a.dz)
@@ -169,7 +170,7 @@ export class Renderer2D {
     this.drawParticles(dt)
     this.drawSquadBadge(s)
     this.drawFloaters(dt)
-    if (s.boss.awake && s.boss.hp > 0) this.drawBossBar(s)
+    drawBossBars(this.ctx, s, this.W)
   }
 
   // ---- scenery ---------------------------------------------------------------
@@ -437,15 +438,15 @@ export class Renderer2D {
     ctx.globalAlpha = 1
   }
 
-  private drawBoss(s: GameState) {
-    const b = s.boss
+  private drawBoss(b: Boss) {
     const p = this.project(b.x, b.z)
     const a = this.fade(p.dz)
     const { ctx } = this
     ctx.globalAlpha = a
-    const h = 1.9 * p.k
+    const h = 1.9 * p.k * b.size
     const stomp = b.attacking ? Math.sin(this.time * 9) : Math.sin(this.time * 4)
-    this.figure(p.sx, p.sy, h, { skin: '#7f9a6b', shirt: '#5a3a6e', pants: '#2a2530', hair: '#1c1a17', accent: '#d64b3b' }, stomp, 'toward', b.flash, 1.55)
+    const shirt = { brute: '#5a3a6e', charger: '#a8322c', brood: '#8c9a3a', tank: '#4f5660' }[b.kind]
+    this.figure(p.sx, p.sy, h, { skin: '#7f9a6b', shirt, pants: '#2a2530', hair: '#1c1a17', accent: '#d64b3b' }, stomp, 'toward', b.flash, b.kind === 'brood' || b.kind === 'tank' ? 1.85 : 1.55)
     // Glowing eyes.
     ctx.fillStyle = '#ffde4a'
     for (const dx of [-0.045, 0.045]) {
@@ -753,35 +754,6 @@ export class Renderer2D {
     ctx.textBaseline = 'middle'
     ctx.fillText(text, p.sx, y + 1)
   }
-
-  private drawBossBar(s: GameState) {
-    const { ctx, W } = this
-    const w = Math.min(W * 0.6, 320)
-    const x = (W - w) / 2
-    const y = 86
-    ctx.fillStyle = 'rgba(0,0,0,0.55)'
-    roundRect(ctx, x - 3, y - 3, w + 6, 18, 9)
-    ctx.fill()
-    ctx.fillStyle = '#e2463a'
-    roundRect(ctx, x, y, Math.max(0, (w * s.boss.hp) / s.boss.maxHp), 12, 6)
-    ctx.fill()
-    ctx.font = '800 12px Inter, system-ui, sans-serif'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'bottom'
-    ctx.fillStyle = '#fff'
-    ctx.fillText('THE BRUTE', W / 2, y - 6)
-  }
-}
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2))
-  ctx.beginPath()
-  ctx.moveTo(x + rr, y)
-  ctx.arcTo(x + w, y, x + w, y + h, rr)
-  ctx.arcTo(x + w, y + h, x, y + h, rr)
-  ctx.arcTo(x, y + h, x, y, rr)
-  ctx.arcTo(x, y, x + w, y, rr)
-  ctx.closePath()
 }
 
 /** A simple side-on rifle silhouette, centred on (x, y), `w` wide. */

@@ -15,7 +15,9 @@ const rand = (seed: number) => {
 
 /** Deck planks running across the bridge; 8 planks per tile. */
 export function plankTexture() {
-  const [c, g] = canvas(256, 256)
+  // Drawn at 4x (1024px) so the deck stays crisp right under the camera on high-DPI phones.
+  const [c, g] = canvas(1024, 1024)
+  g.scale(4, 4)
   for (let i = 0; i < 8; i++) {
     const y = i * 32
     const l = 0.85 + rand(i) * 0.25
@@ -24,7 +26,7 @@ export function plankTexture() {
     // Grain.
     for (let k = 0; k < 14; k++) {
       g.strokeStyle = `rgba(60,35,15,${0.06 + rand(i * 31 + k) * 0.08})`
-      g.lineWidth = 1
+      g.lineWidth = 0.4
       g.beginPath()
       const gy = y + 3 + rand(i * 7 + k) * 26
       g.moveTo(0, gy)
@@ -51,7 +53,8 @@ export function plankTexture() {
 
 /** Barrel staves, running along the barrel's axis. */
 export function staveTexture() {
-  const [c, g] = canvas(256, 64)
+  const [c, g] = canvas(512, 128)
+  g.scale(2, 2)
   const n = 12
   for (let i = 0; i < n; i++) {
     const l = 0.85 + rand(i + 40) * 0.3
