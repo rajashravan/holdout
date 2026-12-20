@@ -236,6 +236,12 @@ export const sfx = {
     tone(988, 0.07, { type: 'square', vol: 0.07 })
     tone(1319, 0.2, { type: 'square', vol: 0.07, at: 0.07 })
   },
+  /** Rising arpeggio; each combo tier starts a step higher. */
+  combo(count: number) {
+    const tier = [10, 25, 50, 100, 200, 400].indexOf(count)
+    const base = 523 * Math.pow(2, Math.max(0, tier) / 4)
+    for (let i = 0; i < 3; i++) tone(base * [1, 1.26, 1.5][i], 0.09, { type: 'square', vol: 0.06, at: i * 0.06 })
+  },
 }
 
 /** Plays the sounds for one frame's worth of game events. */
@@ -281,6 +287,9 @@ export function playEvents(events: GameEvent[]) {
         break
       case 'bossDie':
         sfx.explosion()
+        break
+      case 'combo':
+        sfx.combo(e.count)
         break
     }
   }

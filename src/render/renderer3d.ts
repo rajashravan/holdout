@@ -30,7 +30,7 @@ const hash = (n: number) => {
 interface Fx { x: number; y: number; z: number; vx: number; vy: number; vz: number; size: number; grow: number; life: number; max: number; color: THREE.Color }
 interface Debris { x: number; y: number; z: number; vx: number; vy: number; vz: number; sx: number; sy: number; sz: number; rx: number; ry: number; spin: number; life: number; max: number; color: THREE.Color }
 interface Corpse { x: number; z: number; t: number; look: number; skin: number; dir: number }
-interface Floater { x: number; y: number; z: number; text: string; color: string; life: number; size: number }
+interface Floater { x: number; y: number; z: number; text: string; color: string; life: number; size: number; follow?: boolean }
 interface GateView { group: THREE.Group; panel: THREE.Mesh; panelMat: THREE.MeshBasicMaterial; label: Label; sign: number }
 interface BossView {
   group: THREE.Group
@@ -468,6 +468,13 @@ export class Renderer3D {
         case 'bossAwake':
           if (e.final) this.shake = Math.max(this.shake, 0.5)
           break
+        case 'combo': {
+          const hot = e.count >= 50
+          // Anchored just ahead of the squad, so it reads in the middle of the screen, not up in the HUD.
+          this.floaters.push({ x: s.squad.x * 0.5, y: 1.4, z: s.squad.z + 3.2, text: `×${e.count} COMBO!`, color: hot ? '#ff7a2a' : '#ffd36a', life: 1.6, size: hot ? 44 : 36, follow: true })
+          this.glow(e.x, 0.8, e.z, 1.6, 0.45, hot ? '#ff7a2a' : '#ffd36a')
+          break
+        }
       }
     }
   }
@@ -820,6 +827,7 @@ export class Renderer3D {
       }
       if (dz > VIEW_DIST + 4) continue
       if (!view) view = this.makeGate(g)
+      view.group.position.x = (g.x0 + g.x1) / 2
       const v = Math.round(g.value)
       const sign = g.op === 'mul' ? 2 : v >= 0 ? 1 : -1
       if (sign !== view.sign) {
@@ -1068,6 +1076,7 @@ export class Renderer3D {
     for (const f of this.floaters) {
       f.life -= dt
       f.y += dt * 0.9
+      if (f.follow) f.z += this.squadVz * dt
       const p = this.toScreen(f.x, f.y, f.z)
       if (p.behind) continue
       const age = 1.5 - f.life

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BOSS_INFO, createGame, progress, runCoins, step, type GameState, type Loadout } from '../engine/game'
+import { BOSS_INFO, createGame, progress, runCoins, runStars, step, survival, type GameState, type Loadout } from '../engine/game'
 import { WEAPONS } from '../engine/weapons'
 import { createRenderer } from '../render'
 import { playEvents, setMusicIntense, sfx, startMusic, stopMusic, unlockAudio } from '../audio/sfx'
@@ -38,7 +38,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
   const [started, setStarted] = useState(false)
   const startedRef = useRef(false)
   const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossAwake: false })
-  const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; bossName: string; peak: number; kills: number } | null>(null)
+  const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; bossName: string; peak: number; kills: number; stars: number; survival: number; combo: number } | null>(null)
   // Mini-boss positions, marked on the progress bar.
   const [miniMarks] = useState(() => gameRef.current.bosses.filter((b) => !b.final).map((b) => Math.min(1, b.z / gameRef.current.arenaZ)))
 
@@ -68,14 +68,22 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
     const ro = new ResizeObserver(fit)
     ro.observe(stage)
 
+    // Playtest hook (scripts/playtest.cjs): only with ?debug in the URL.
+    if (location.search.includes('debug')) (window as unknown as { __holdout: unknown }).__holdout = { game: () => gameRef.current }
+
     let raf = 0
     let last = performance.now()
     let hudTimer = 0
     let finishedAt = 0
     let resultShown = false
+    // Slow-motion: the final boss kill plays at quarter speed; a mini-boss kill gets a short hit-stop.
+    let slowFor = 0
+    let slowScale = 1
     const frame = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000)
+      const realDt = Math.min(0.05, (now - last) / 1000)
       last = now
+      if (slowFor > 0) slowFor -= realDt
+      const dt = slowFor > 0 ? realDt * slowScale : realDt
       const s = gameRef.current
       const running = startedRef.current && !pausedRef.current
       if (running) {
@@ -87,6 +95,11 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
           step(s, h)
           remaining -= h
         }
+        for (const e of s.events) {
+          if (e.type !== 'bossDie') continue
+          if (e.final) [slowFor, slowScale] = [1.6, 0.25]
+          else if (slowFor <= 0) [slowFor, slowScale] = [0.12, 0.08]
+        }
         renderer.consume(s.events, s)
         playEvents(s.events)
         s.events.length = 0
@@ -94,7 +107,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
       }
       renderer.draw(s, running ? dt : 0)
 
-      hudTimer -= dt
+      hudTimer -= realDt
       if (hudTimer <= 0) {
         hudTimer = 0.1
         setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossAwake: s.bosses.some((b) => b.awake && !b.dead) })
@@ -103,7 +116,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
         finishedAt = now
         stopMusic()
       }
-      if (finishedAt && now - finishedAt > 1300 && !resultShown) {
+      if (finishedAt && now - finishedAt > (s.status === 'won' ? 2100 : 1300) && !resultShown) {
         resultShown = true
         if (s.status === 'won') sfx.win()
         else sfx.lose()
@@ -113,7 +126,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
         const engaged = s.bosses.filter((b) => b.awake && !b.dead)
         const bossPct = engaged.length ? (100 * engaged.reduce((a, b) => a + b.hp, 0)) / engaged.reduce((a, b) => a + b.maxHp, 0) : 100
         const bossName = engaged.map((b) => BOSS_INFO[b.kind].name).join(' & ')
-        setResult({ won: s.status === 'won', coins, bossPct, bossName, peak: s.peakSquad, kills: s.kills })
+        setResult({ won: s.status === 'won', coins, bossPct, bossName, peak: s.peakSquad, kills: s.kills, stars: runStars(s), survival: survival(s), combo: s.combo.best })
       }
       raf = requestAnimationFrame(frame)
     }
@@ -252,8 +265,18 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
             <div className={`card result ${result.won ? 'won' : 'lost'}`}>
               {result.won ? (
                 <>
-                  <div className="result-kicker">Bridge held</div>
+                  <div className="stars" aria-label={`${result.stars} of 3 stars`}>
+                    {[0, 1, 2].map((i) => (
+                      <span key={i} className={i < result.stars ? 'star on' : 'star'} style={{ animationDelay: `${0.15 + i * 0.25}s` }}>
+                        ★
+                      </span>
+                    ))}
+                  </div>
                   <h2>Level {level} cleared!</h2>
+                  <p className="boss-left">
+                    {Math.round(result.survival * 100)}% of your army survived · <b className="coin">×{(1 + result.survival).toFixed(1)}</b> coin bonus
+                    {result.stars < 3 ? <><br /><small>Keep 80% alive for ★★★</small></> : null}
+                  </p>
                 </>
               ) : lastSecond ? (
                 <>
@@ -280,6 +303,10 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
                 <div>
                   <b>{result.kills}</b>
                   <span>zombies</span>
+                </div>
+                <div>
+                  <b>×{result.combo}</b>
+                  <span>best combo</span>
                 </div>
                 <div>
                   <b className="coin">+{result.coins}</b>

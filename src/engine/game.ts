@@ -16,7 +16,18 @@ const BARREL_RADIUS = 0.27
 const BOSS_REACH = 1.1
 
 export type Op = 'add' | 'mul'
-export interface Gate { id: number; z: number; x0: number; x1: number; op: Op; value: number; passed: boolean; flash: number }
+export interface Gate {
+  id: number
+  z: number
+  x0: number
+  x1: number
+  op: Op
+  value: number
+  passed: boolean
+  flash: number
+  /** Sliding gates swing side to side: x center = center + sin(time * speed + phase) * amp. */
+  sway?: { center: number; half: number; amp: number; speed: number; phase: number }
+}
 export type Reward = { kind: 'weapon' } | { kind: 'troops'; n: number }
 export interface Barrel { id: number; z: number; x: number; hp: number; maxHp: number; reward: Reward; broken: boolean; flash: number }
 export interface Zombie { id: number; z: number; x: number; hp: number; maxHp: number; speed: number; awake: boolean; dead: boolean; look: number; flash: number }
@@ -71,6 +82,7 @@ export type GameEvent =
   | { type: 'bossSpawn'; x: number; z: number }
   | { type: 'barrelCrash'; x: number; z: number; lost: number }
   | { type: 'soldierLost'; x: number; z: number }
+  | { type: 'combo'; count: number; x: number; z: number }
   | { type: 'bossDie'; x: number; z: number; final: boolean; size: number }
 
 export interface Loadout {
@@ -93,6 +105,8 @@ export interface GameState {
   events: GameEvent[]
   status: 'playing' | 'won' | 'lost'
   kills: number
+  /** Kills in quick succession; resets after a second without one. */
+  combo: { count: number; timer: number; best: number }
   peakSquad: number
   damageMult: number
 }
@@ -114,35 +128,46 @@ export function createGame(level: number, loadout: Loadout): GameState {
 
   const gate = (z: number, x0: number, x1: number, op: Op, value: number) =>
     gates.push({ id: id++, z, x0, x1, op, value, passed: false, flash: 0 })
-  const barrel = (z: number, x: number, hp: number, reward: Reward) =>
+  const barrel = (z: number, x: number, hp: number, reward: Reward) => {
+    hp = Math.round(hp * (0.5 + 0.5 * warm(z)))
     barrels.push({ id: id++, z, x, hp, maxHp: hp, reward, broken: false, flash: 0 })
+  }
+  // Warm-up: the first third of the bridge ramps from ~40% to full strength, so a fresh squad can build up
+  // before the level's real fights instead of being wiped out in the first few seconds.
+  const warm = (z: number) => Math.min(1, 0.4 + (0.6 * Math.max(0, z - 11)) / (arenaZ * 0.35))
+  // Zombie placement has its own random stream, so tuning horde sizes doesn't reshuffle the level layout.
+  const jrng = mulberry32(level * 104729 + 7)
+  const jit = (a: number, b: number) => a + jrng() * (b - a)
+  const jitInt = (a: number, b: number) => Math.floor(jit(a, b + 1))
   const horde = (z: number, x0: number, x1: number, count: number) => {
+    const hp = zombieHp * (0.55 + 0.45 * warm(z))
+    count = Math.max(4, Math.round(count * warm(z)))
     const cols = Math.max(2, Math.round((x1 - x0) / 0.24))
     for (let i = 0; i < count; i++) {
       const row = Math.floor(i / cols)
       const col = i % cols
       zombies.push({
         id: id++,
-        z: z + row * 0.34 + rand(-0.08, 0.08),
-        x: x0 + ((col + 0.5) / cols) * (x1 - x0) + rand(-0.05, 0.05),
-        hp: zombieHp,
-        maxHp: zombieHp,
-        speed: rand(0.7, 1.5),
+        z: z + row * 0.34 + jit(-0.08, 0.08),
+        x: x0 + ((col + 0.5) / cols) * (x1 - x0) + jit(-0.05, 0.05),
+        hp,
+        maxHp: hp,
+        speed: jit(0.7, 1.5),
         awake: false,
         dead: false,
-        look: randInt(0, 7),
+        look: jitInt(0, 7),
         flash: 0,
       })
     }
   }
   const goodGate = (): [Op, number] => (level > 1 && rng() < 0.18 ? ['mul', 2] : ['add', randInt(5, 9) + level * 2])
-  const badValue = () => -(randInt(7, 13) + Math.round(level * 3.5))
+  const badValue = (z = arenaZ) => -Math.round((randInt(7, 13) + level * 3.5) * warm(z))
   // Mini-bosses: one from level 2, two from level 8. Keep their stretch of bridge clear of other set pieces.
   const minis = level >= 8 ? [0.38, 0.68] : level >= 2 ? [0.55] : []
   const miniZ = minis.map((f) => Math.round(16 + f * (arenaZ - 28)))
   const nearMini = (z: number) => miniZ.some((m) => Math.abs(z - m) < 9)
 
-  let z = 16
+  let z = 11
   // Open with a gate choice, then the ad shot (weapon barrel beside a horde), so every level shows both ideas early.
   let index = 0
   while (z < arenaZ - 12) {
@@ -159,7 +184,7 @@ export function createGame(level: number, loadout: Loadout): GameState {
       const [op, v] = goodGate()
       gate(z, good[0], good[1], op, v)
       // The first wrong turn hurts but never wipes out a fresh squad.
-      gate(z, bad[0], bad[1], 'add', index === 0 ? Math.max(badValue(), -Math.floor(loadout.startSquad * 0.6)) : badValue())
+      gate(z, bad[0], bad[1], 'add', index === 0 ? Math.max(badValue(z), -Math.floor(loadout.startSquad * 0.6)) : badValue(z))
     } else if (roll < 0.55) {
       // The ad shot: a barrel in one lane, a horde streaming down the other.
       const bx = flip ? 0.5 : -0.5
@@ -168,19 +193,26 @@ export function createGame(level: number, loadout: Loadout): GameState {
       horde(z - 2, hx[0], hx[1], Math.round(7 + level * 2))
     } else if (roll < 0.72) {
       horde(z, -0.95, 0.95, Math.round(10 + level * 3))
+    } else if (roll < 0.86 && level >= 3 && rng() < 0.6) {
+      // A sliding gate: catch the blue one, or dodge the red one, as it swings across the deck.
+      const good = rng() < 0.55
+      const [op, v] = goodGate()
+      gate(z, -0.35, 0.35, good ? op : 'add', good ? v + 4 : badValue(z) - 6)
+      gates[gates.length - 1].sway = { center: 0, half: 0.35, amp: 0.62, speed: 1.4 + rng() * 0.8 + level * 0.05, phase: rng() * 6 }
     } else if (roll < 0.86) {
       // One gate across the whole deck: no way around it, so shoot it up first.
-      gate(z, -1, 1, 'add', -(randInt(7, 11) + Math.round(level * 3.5)))
+      gate(z, -1, 1, 'add', -Math.round((randInt(7, 11) + level * 3.5) * warm(z)))
     } else {
       const weaponLeft = rng() < 0.5
       const hp = Math.round(11 + level * 7)
       barrel(z, -0.5, hp, weaponLeft ? { kind: 'weapon' } : { kind: 'troops', n: randInt(6, 12) + level * 2 })
       barrel(z, 0.5, hp, weaponLeft ? { kind: 'troops', n: randInt(6, 12) + level * 2 } : { kind: 'weapon' })
     }
-    z += rand(13, 17)
+    z += rand(11, 14)
     index++
   }
-  horde(length - 9, -0.95, 0.95, 16 + level * 6)
+  // The final horde stands just ahead of the arena and charges in with the boss.
+  horde(arenaZ + 9, -0.95, 0.95, 16 + level * 6)
 
   // Bosses rotate by level. From level 6 two final bosses come at once.
   const baseHp = 1700 * Math.pow(1.36, level - 1)
@@ -196,9 +228,9 @@ export function createGame(level: number, loadout: Loadout): GameState {
   }
   const finalKind = BOSS_KINDS[(level - 1) % BOSS_KINDS.length]
   if (level >= 6) {
-    boss(finalKind, length, -0.38, true, 0.62, 0.85)
-    boss(BOSS_KINDS[level % BOSS_KINDS.length], length + 1.5, 0.38, true, 0.62, 0.85)
-  } else boss(finalKind, length, 0, true, 1, 1)
+    boss(finalKind, arenaZ + 17, -0.38, true, 0.62, 0.85)
+    boss(BOSS_KINDS[level % BOSS_KINDS.length], arenaZ + 18.5, 0.38, true, 0.62, 0.85)
+  } else boss(finalKind, arenaZ + 17, 0, true, 1, 1)
   miniZ.forEach((mz, i) => boss(BOSS_KINDS[(level + 1 + i) % BOSS_KINDS.length], mz, 0, false, 0.14, 0.62))
   return {
     level,
@@ -215,6 +247,7 @@ export function createGame(level: number, loadout: Loadout): GameState {
     events: [],
     status: 'playing',
     kills: 0,
+    combo: { count: 0, timer: 0, best: 0 },
     peakSquad: loadout.startSquad,
     damageMult: loadout.damageMult,
   }
@@ -285,6 +318,7 @@ function moveBullet(s: GameState, b: Bullet, dt: number) {
         if (zb.hp <= 0) {
           zb.dead = true
           s.kills++
+          bumpCombo(s, zb.x, zb.z)
           s.events.push({ type: 'zombieDie', x: zb.x, z: zb.z })
         }
       })
@@ -303,6 +337,16 @@ function moveBullet(s: GameState, b: Bullet, dt: number) {
   }
   b.z = to
   if (b.z - b.z0 > BULLET_RANGE) b.dead = true
+}
+
+const COMBO_CALLS = [10, 25, 50, 100, 200, 400]
+
+function bumpCombo(s: GameState, x: number, z: number) {
+  const c = s.combo
+  c.count = c.timer > 0 ? c.count + 1 : 1
+  c.timer = 1.1
+  c.best = Math.max(c.best, c.count)
+  if (COMBO_CALLS.includes(c.count)) s.events.push({ type: 'combo', count: c.count, x, z })
 }
 
 function killBoss(s: GameState, boss: Boss) {
@@ -345,6 +389,11 @@ export function step(s: GameState, dt: number) {
   // Gates: walk through one, take its number.
   for (const g of s.gates) {
     g.flash = Math.max(0, g.flash - dt * 6)
+    if (g.sway && !g.passed) {
+      const c = g.sway.center + Math.sin(s.time * g.sway.speed + g.sway.phase) * g.sway.amp
+      g.x0 = c - g.sway.half
+      g.x1 = c + g.sway.half
+    }
     if (!g.passed && prevZ < g.z && squad.z >= g.z) {
       g.passed = true
       if (squad.x >= g.x0 && squad.x < g.x1) {
@@ -388,6 +437,8 @@ export function step(s: GameState, dt: number) {
 
   stepBosses(s, dt)
 
+  s.combo.timer = Math.max(0, s.combo.timer - dt)
+
   // Shoot.
   squad.fireTimer -= dt
   if (squad.count > 0 && squad.fireTimer <= 0) {
@@ -407,8 +458,18 @@ function stepBosses(s: GameState, dt: number) {
     if (boss.dead) continue
     boss.flash = Math.max(0, boss.flash - dt * 6)
     const gap = boss.z - squad.z
-    if (!boss.awake && (boss.final ? squad.z >= s.arenaZ - 12 : gap < 18)) {
+    if (!boss.awake && (boss.final ? squad.z >= s.arenaZ - 1 : gap < 14)) {
       boss.awake = true
+      // Scale to the army that showed up, so a fight is never a formality: at full health the boss reaches the
+      // squad with roughly a tenth left, whatever you snowballed into. Never weaker than the level's baseline.
+      const info = BOSS_INFO[boss.kind]
+      const w = WEAPONS[squad.weapon]
+      // Scale to the army you arrive with (gates, guns), but not to the firepower upgrade, so buying it pays off.
+      const dps = w.damage * w.rate * Math.pow(Math.max(1, squad.count), 0.75) * (1 - info.armor)
+      const finals = s.bosses.filter((b) => b.final).length
+      const walk = Math.max(0, gap - BOSS_REACH * boss.size) / info.speed
+      const seconds = (boss.final ? walk + 3 : 3) * (boss.final && finals > 1 ? 0.42 : 1)
+      boss.maxHp = boss.hp = Math.max(boss.maxHp, Math.round(dps * seconds))
       s.events.push({ type: 'bossAwake', kind: boss.kind, final: boss.final })
     }
     if (!boss.awake) continue
@@ -463,6 +524,15 @@ export function finalBossHealth(s: GameState) {
   return finals.reduce((a, b) => a + b.hp, 0) / finals.reduce((a, b) => a + b.maxHp, 0)
 }
 
-/** Coins for a finished run. */
-export const runCoins = (s: GameState) =>
-  s.kills + s.bosses.filter((b) => b.dead && !b.final).length * (20 + s.level * 5) + (s.status === 'won' ? 50 + s.level * 20 : 0)
+/** Share of the army still standing at the end, 0..1. */
+export const survival = (s: GameState) => (s.peakSquad > 0 ? s.squad.count / s.peakSquad : 0)
+
+/** 1–3 stars for a win: more for bringing more of your army home. */
+export const runStars = (s: GameState) => (s.status !== 'won' ? 0 : 1 + (survival(s) >= 0.45 ? 1 : 0) + (survival(s) >= 0.8 ? 1 : 0))
+
+/** Coins for a finished run. A win pays more the more soldiers survive (up to 2x). */
+export function runCoins(s: GameState) {
+  const base = s.kills + s.bosses.filter((b) => b.dead && !b.final).length * (20 + s.level * 5)
+  if (s.status !== 'won') return base
+  return Math.round((base + 50 + s.level * 20) * (1 + survival(s)))
+}

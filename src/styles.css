@@ -441,7 +441,7 @@ button {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
   margin: 4px 0 8px;
 }
@@ -471,4 +471,34 @@ button {
 .desktop .hud,
 .desktop .home-inner {
   padding-top: 40px;
+}
+
+.stars {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  font-size: 44px;
+  line-height: 1;
+  margin-bottom: 4px;
+}
+.star {
+  color: rgba(255, 255, 255, 0.18);
+}
+.star.on {
+  color: #ffd36a;
+  text-shadow: 0 0 14px rgba(255, 190, 60, 0.7);
+  animation: star-pop 0.45s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+}
+@keyframes star-pop {
+  from {
+    transform: scale(0) rotate(-40deg);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1) rotate(0);
+    opacity: 1;
+  }
+}
+.boss-left b.coin {
+  color: var(--gold);
 }
