@@ -21,7 +21,7 @@ app.whenReady().then(async () => {
     const img = await win.webContents.capturePage()
     fs.writeFileSync(path.join(out, String(shots++).padStart(2, '0') + '-' + name + '.png'), img.toPNG())
   }
-  await js(`localStorage.setItem('holdout-save-v1', JSON.stringify({ level: ${LEVEL}, coins: 0, best: 0, recruits: ${UP}, firepower: ${UP} })); localStorage.setItem('holdout-muted','1')`)
+  await js(`localStorage.setItem('holdout-save-v1', JSON.stringify({ level: ${LEVEL}, coins: 0, best: 0, recruits: ${UP}, firepower: ${UP}, grenades: ${Number(process.env.GREN || 0)} })); localStorage.setItem('holdout-muted','1')`)
   await win.reload()
   await sleep(600)
   await js(`document.querySelector('.btn.play').click()`)
@@ -55,12 +55,17 @@ app.whenReady().then(async () => {
         else if (barrel) tx = barrel.x
       }
       q.targetX = tx
+      // Grenades: at a dense horde close in, or a boss on top of the squad. Click the real button.
+      const close = s.zombies.filter((z) => !z.dead && z.z - q.z > 2.5 && z.z - q.z < 9).length
+      const bossNear = s.bosses.some((b) => b.awake && !b.dead && b.z - q.z < 4)
+      if ((close > 6 || bossNear) && s.grenadeCooldown <= 0 && s.grenades > 0) { window.__boomAt = performance.now(); document.querySelector('.grenade-btn')?.click() }
     }, 150)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
   })()`)
   const t0 = Date.now()
   let lastAwake = 0
   let dangerSnap = false
+  let booms = 0
   for (let i = 0; i < 240; i++) {
     await sleep(500)
     const st = await js(`(() => { const s = window.__holdout.game(); const f = window.__frames.splice(0); f.sort((a,b)=>a-b);
@@ -68,10 +73,12 @@ app.whenReady().then(async () => {
         bosses: s.bosses.map(b => b.kind[0] + (b.final?'F':'m') + (b.dead?'x':b.awake?Math.round(100*b.hp/b.maxHp)+'%':'-')).join(' '),
         awake: s.bosses.filter(b => b.awake && !b.dead).length,
         fpsMed: f.length ? Math.round(1000 / f[Math.floor(f.length/2)]) : 0, worst: f.length ? Math.round(f[f.length-1]) : 0,
-        zombies: s.zombies.filter(z=>!z.dead).length, bullets: s.bullets.length } })()`)
+        zombies: s.zombies.filter(z=>!z.dead).length, gren: s.grenades, bullets: s.bullets.length } })()`)
     console.log(((Date.now() - t0) / 1000).toFixed(1) + 's', JSON.stringify(st))
     if (i === 6 || i === 10 || i === 16 || i === 30) await snap('run')
     if (st.awake > lastAwake) await snap('boss')
+    const boom = await js(`window.__boomAt && performance.now() - window.__boomAt > 600 && performance.now() - window.__boomAt < 1100 ? (window.__boomAt = 0, true) : false`)
+    if (boom && booms++ < 3) await snap('grenade')
     if (!dangerSnap && (await js(`!!document.querySelector('.stage.danger')`))) { dangerSnap = true; await snap('danger') }
     lastAwake = st.awake
     if (st.status !== 'playing') {

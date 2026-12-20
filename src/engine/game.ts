@@ -66,6 +66,16 @@ export interface Boss {
   /** Seconds left in a charge. */
   charging: number
 }
+/** Consumables: a grenade lobbed at the biggest threat ahead. */
+export const GRENADE = {
+  flight: 0.7,
+  radius: 1.05,
+  /** Share of a boss's max health one blast takes off (ignores armor). */
+  bossShare: { final: 0.15, mini: 0.35 },
+  range: 15,
+  cooldown: 0.45,
+}
+export interface Grenade { x0: number; z0: number; x: number; z: number; t: number }
 export interface Bullet { x: number; z: number; z0: number; dmg: number; dead: boolean }
 
 export type HitTarget = 'gate' | 'barrel' | 'zombie' | 'boss'
@@ -84,10 +94,14 @@ export type GameEvent =
   | { type: 'soldierLost'; x: number; z: number }
   | { type: 'combo'; count: number; x: number; z: number }
   | { type: 'bossDie'; x: number; z: number; final: boolean; size: number }
+  | { type: 'grenadeThrow' }
+  | { type: 'grenadeBoom'; x: number; z: number; kills: number }
 
 export interface Loadout {
   startSquad: number
   damageMult: number
+  /** Grenades carried into the run. */
+  grenades?: number
 }
 
 export interface GameState {
@@ -109,6 +123,11 @@ export interface GameState {
   combo: { count: number; timer: number; best: number }
   peakSquad: number
   damageMult: number
+  /** Grenades left, in flight, and thrown this run. */
+  grenades: number
+  thrown: Grenade[]
+  grenadesUsed: number
+  grenadeCooldown: number
 }
 
 export const squadHalfWidth = (count: number) => Math.min(0.55, 0.1 + 0.035 * Math.sqrt(Math.max(1, count)))
@@ -250,6 +269,10 @@ export function createGame(level: number, loadout: Loadout): GameState {
     combo: { count: 0, timer: 0, best: 0 },
     peakSquad: loadout.startSquad,
     damageMult: loadout.damageMult,
+    grenades: loadout.grenades ?? 0,
+    thrown: [],
+    grenadesUsed: 0,
+    grenadeCooldown: 0,
   }
 }
 
@@ -315,12 +338,7 @@ function moveBullet(s: GameState, b: Bullet, dt: number) {
       consider(zb.z, 'zombie', () => {
         zb.hp -= b.dmg
         zb.flash = 1
-        if (zb.hp <= 0) {
-          zb.dead = true
-          s.kills++
-          bumpCombo(s, zb.x, zb.z)
-          s.events.push({ type: 'zombieDie', x: zb.x, z: zb.z })
-        }
+        if (zb.hp <= 0) killZombie(s, zb)
       })
   for (const boss of s.bosses)
     if (!boss.dead && Math.abs(boss.x - b.x) < BOSS_INFO[boss.kind].radius * boss.size)
@@ -337,6 +355,74 @@ function moveBullet(s: GameState, b: Bullet, dt: number) {
   }
   b.z = to
   if (b.z - b.z0 > BULLET_RANGE) b.dead = true
+}
+
+function killZombie(s: GameState, zb: Zombie) {
+  zb.dead = true
+  s.kills++
+  bumpCombo(s, zb.x, zb.z)
+  s.events.push({ type: 'zombieDie', x: zb.x, z: zb.z })
+}
+
+/** Where a grenade should land: the nearest awake boss, else the thickest knot of zombies ahead, else a barrel. */
+export function grenadeTarget(s: GameState): { x: number; z: number } {
+  const { squad } = s
+  const boss = s.bosses.filter((b) => b.awake && !b.dead).sort((a, b) => a.z - b.z)[0]
+  if (boss) return { x: boss.x, z: boss.z - 0.3 }
+  // The squad marches ~4 units during the flight, so aim past where it will be.
+  const marching = !s.bosses.some((b) => b.awake && !b.dead)
+  const minAhead = marching ? SQUAD_SPEED * GRENADE.flight + 1.3 : 2
+  const near = s.zombies.filter((z) => !z.dead && z.z > squad.z + minAhead && z.z < squad.z + GRENADE.range)
+  let best: Zombie | undefined
+  let bestN = 2
+  const r2 = GRENADE.radius * GRENADE.radius
+  for (const a of near) {
+    // Lead the target a little: awake zombies walk toward the squad during the flight.
+    let n = 0
+    for (const b of near) if ((a.x - b.x) ** 2 + (a.z - b.z) ** 2 < r2) n++
+    if (n > bestN) [best, bestN] = [a, n]
+  }
+  if (best) return { x: best.x, z: best.z - (best.awake ? best.speed * GRENADE.flight * 0.7 : 0) }
+  const barrel = s.barrels.find((b) => !b.broken && b.z > squad.z + minAhead && b.z < squad.z + GRENADE.range)
+  if (barrel) return { x: barrel.x, z: barrel.z }
+  return { x: squad.x, z: squad.z + minAhead + 4 }
+}
+
+/** Throws a grenade if one is left and the arm has recovered. Returns whether it went. */
+export function throwGrenade(s: GameState) {
+  if (s.status !== 'playing' || s.grenades <= 0 || s.grenadeCooldown > 0) return false
+  const { x, z } = grenadeTarget(s)
+  s.grenades--
+  s.grenadesUsed++
+  s.grenadeCooldown = GRENADE.cooldown
+  s.thrown.push({ x0: s.squad.x, z0: s.squad.z + 0.3, x, z, t: 0 })
+  s.events.push({ type: 'grenadeThrow' })
+  return true
+}
+
+function explode(s: GameState, g: Grenade) {
+  const r = GRENADE.radius
+  let kills = 0
+  for (const zb of s.zombies)
+    if (!zb.dead && (zb.x - g.x) ** 2 + (zb.z - g.z) ** 2 < r * r) {
+      killZombie(s, zb)
+      kills++
+    }
+  for (const br of s.barrels)
+    if (!br.broken && Math.abs(br.x - g.x) < r && Math.abs(br.z - g.z) < r) {
+      br.hp = 0
+      breakBarrel(s, br)
+    }
+  for (const boss of s.bosses) {
+    if (boss.dead || !boss.awake) continue
+    const reach = r + BOSS_INFO[boss.kind].radius * boss.size
+    if (Math.abs(boss.x - g.x) < reach && Math.abs(boss.z - g.z) < reach) {
+      boss.hp = Math.max(0, boss.hp - boss.maxHp * (boss.final ? GRENADE.bossShare.final : GRENADE.bossShare.mini))
+      boss.flash = 1
+      if (boss.hp <= 0) killBoss(s, boss)
+    }
+  }
+  s.events.push({ type: 'grenadeBoom', x: g.x, z: g.z, kills })
 }
 
 const COMBO_CALLS = [10, 25, 50, 100, 200, 400]
@@ -436,6 +522,14 @@ export function step(s: GameState, dt: number) {
   if (s.zombies.length > 400 || s.time % 2 < dt) s.zombies = s.zombies.filter((z) => !z.dead || z.z > squad.z - 2)
 
   stepBosses(s, dt)
+
+  // Grenades in flight: land, then blow.
+  s.grenadeCooldown = Math.max(0, s.grenadeCooldown - dt)
+  for (const g of s.thrown) {
+    g.t += dt / GRENADE.flight
+    if (g.t >= 1) explode(s, g)
+  }
+  s.thrown = s.thrown.filter((g) => g.t < 1)
 
   s.combo.timer = Math.max(0, s.combo.timer - dt)
 

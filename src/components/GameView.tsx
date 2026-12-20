@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BOSS_INFO, createGame, progress, runCoins, runStars, step, survival, type GameState, type Loadout } from '../engine/game'
+import { BOSS_INFO, createGame, progress, runCoins, runStars, step, survival, throwGrenade, type GameState, type Loadout } from '../engine/game'
 import { WEAPONS } from '../engine/weapons'
 import { createRenderer } from '../render'
 import { playEvents, setMusicIntense, sfx, startMusic, stopMusic, unlockAudio } from '../audio/sfx'
@@ -19,6 +19,7 @@ interface Hud {
   bossAwake: boolean
   /** Boss fight going badly: the screen edges pulse red. */
   danger: boolean
+  grenades: number
 }
 
 interface Props {
@@ -30,11 +31,13 @@ interface Props {
   /** Wallet and upgrades before this run, to nudge toward the shop after a loss. */
   coins: number
   upgrades: Upgrades
+  /** A grenade left the inventory (saved right away, so quitting mid-run can't refund it). */
+  onGrenade: () => void
 }
 
 const STEP = 1 / 60
 
-export function GameView({ level, loadout, onFinish, onNext, onHome, coins: walletBefore, upgrades }: Props) {
+export function GameView({ level, loadout, onFinish, onNext, onHome, coins: walletBefore, upgrades, onGrenade }: Props) {
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
@@ -43,7 +46,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome, coins: wall
   const [paused, setPaused] = useState(false)
   const [started, setStarted] = useState(false)
   const startedRef = useRef(false)
-  const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossAwake: false, danger: false })
+  const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossAwake: false, danger: false, grenades: loadout.grenades ?? 0 })
   const [banner, setBanner] = useState<{ text: string; key: number } | null>(null)
   const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; bossName: string; peak: number; kills: number; stars: number; survival: number; combo: number; nudge: string } | null>(null)
   // Mini-boss positions, marked on the progress bar.
@@ -54,6 +57,17 @@ export function GameView({ level, loadout, onFinish, onNext, onHome, coins: wall
     setPaused(p)
     if (p) stopMusic()
     else if (gameRef.current.status === 'playing') startMusic()
+  }
+
+  const onGrenadeRef = useRef(onGrenade)
+  onGrenadeRef.current = onGrenade
+  const grenade = () => {
+    begin()
+    if (pausedRef.current) return
+    if (throwGrenade(gameRef.current)) {
+      onGrenadeRef.current()
+      setHud((h) => ({ ...h, grenades: gameRef.current.grenades }))
+    }
   }
 
   /** First tap or key press: start the run, and (since this is a user gesture) unlock audio. */
@@ -121,7 +135,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome, coins: wall
       hudTimer -= realDt
       if (hudTimer <= 0) {
         hudTimer = 0.1
-        setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossAwake: s.bosses.some((b) => b.awake && !b.dead), danger: s.status === 'playing' && s.bosses.some((b) => b.awake && !b.dead && b.attacking) && s.squad.count < s.peakSquad * 0.4 })
+        setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossAwake: s.bosses.some((b) => b.awake && !b.dead), grenades: s.grenades, danger: s.status === 'playing' && s.bosses.some((b) => b.awake && !b.dead && b.attacking) && s.squad.count < s.peakSquad * 0.4 })
       }
       if (s.status !== 'playing' && !finishedAt) {
         finishedAt = now
@@ -183,6 +197,10 @@ export function GameView({ level, loadout, onFinish, onNext, onHome, coins: wall
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key
       if (k === 'Escape' || k === 'p') {
         if (startedRef.current) setPause(!pausedRef.current)
+        return
+      }
+      if (k === 'g') {
+        if (!e.repeat) grenade()
         return
       }
       if (!['ArrowLeft', 'ArrowRight', 'a', 'd', ' ', 'Enter'].includes(k)) return
@@ -251,6 +269,12 @@ export function GameView({ level, loadout, onFinish, onNext, onHome, coins: wall
             </div>
           </div>
         </div>
+
+        {!result && (
+          <button className="grenade-btn" aria-label={`Throw grenade (${hud.grenades} left)`} disabled={hud.grenades <= 0} onClick={grenade}>
+            💣<span className="grenade-count">{hud.grenades}</span>
+          </button>
+        )}
 
         {banner && (
           <div className="boss-banner" key={banner.key} onAnimationEnd={() => setBanner(null)}>

@@ -108,6 +108,13 @@ export class Renderer2D {
           this.burst(e.x + (Math.random() - 0.5) * 0.3, e.z, 0.15, 5, '#e2463a', 0.06, 0.5)
           this.shake = Math.max(this.shake, 0.25)
           break
+        case 'grenadeBoom':
+          this.burst(e.x, e.z, 0.3, 50, '#ff8a2a', 0.12, 0.8)
+          this.burst(e.x, e.z, 0.5, 24, '#ffe27a', 0.09, 0.6)
+          this.burst(e.x, e.z, 0.6, 14, '#5b5650', 0.16, 1.2)
+          this.shake = Math.max(this.shake, 0.8)
+          if (e.kills >= 3) this.floaters.push({ x: e.x, z: e.z, y: 1, text: `BOOM! ×${e.kills}`, color: '#ffb43a', life: 1.4, big: true })
+          break
         case 'bossDie':
           this.burst(e.x, e.z, 1, 80, '#6fbf4a', 0.14, 1.4)
           this.burst(e.x, e.z, 1.2, 40, '#ffe27a', 0.1, 1.2)
@@ -167,6 +174,14 @@ export class Renderer2D {
     for (const it of items) it.draw()
 
     this.drawBullets(s)
+    for (const g of s.thrown) {
+      const t = Math.min(1, g.t)
+      const p = this.project(g.x0 + (g.x - g.x0) * t, g.z0 + (g.z - g.z0) * t, 0.45 + 2.4 * t * (1 - t) - 0.35 * t)
+      this.ctx.fillStyle = '#56612f'
+      this.ctx.beginPath()
+      this.ctx.arc(p.sx, p.sy, Math.max(2.5, 0.08 * p.k), 0, Math.PI * 2)
+      this.ctx.fill()
+    }
     this.drawParticles(dt)
     this.drawSquadBadge(s)
     this.drawFloaters(dt)

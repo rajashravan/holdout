@@ -1,4 +1,4 @@
-import { UPGRADES, loadoutFor, upgradeCost } from '../engine/upgrades'
+import { GRENADES, UPGRADES, loadoutFor, upgradeCost } from '../engine/upgrades'
 import type { Save } from '../state/save'
 import { sfx, unlockAudio } from '../audio/sfx'
 import { MuteButton } from './MuteButton'
@@ -17,6 +17,12 @@ export function Home({ save, onSave, onPlay }: Props) {
     unlockAudio()
     sfx.coin()
     onSave({ ...save, coins: save.coins - cost, [key]: save[key] + 1 })
+  }
+  const buyGrenade = () => {
+    if (save.coins < GRENADES.cost || save.grenades >= GRENADES.max) return
+    unlockAudio()
+    sfx.coin()
+    onSave({ ...save, coins: save.coins - GRENADES.cost, grenades: save.grenades + 1 })
   }
 
   return (
@@ -62,6 +68,17 @@ export function Home({ save, onSave, onPlay }: Props) {
               </button>
             )
           })}
+          <button className="shop-card shop-consumable" disabled={save.coins < GRENADES.cost || save.grenades >= GRENADES.max} onClick={buyGrenade}>
+            <div className="shop-icon">💣</div>
+            <div>
+              <div className="shop-name">{GRENADES.name}</div>
+              <div className="shop-value">
+                {save.grenades} / {GRENADES.max} carried
+              </div>
+              <div className="shop-blurb">{GRENADES.blurb}</div>
+            </div>
+            <div className="shop-cost">{save.grenades >= GRENADES.max ? 'Full' : <><span className="coin-dot" /> {GRENADES.cost}</>}</div>
+          </button>
         </div>
 
         <ul className="how">
@@ -72,6 +89,9 @@ export function Home({ save, onSave, onPlay }: Props) {
             Walk through <span className="blue">blue</span> gates, avoid <span className="red">red</span> ones. Shooting a gate raises its number.
           </li>
           <li>Shoot barrels open for better guns and more troops. Don't run into them.</li>
+          <li>
+            In a pinch, tap <b>💣</b> (or press G) to lob a grenade at the biggest threat.
+          </li>
           <li>Hold off the horde, then take down the Brute.</li>
         </ul>
       </div>

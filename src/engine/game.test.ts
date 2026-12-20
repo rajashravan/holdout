@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BOSS_KINDS, applyGate, createGame, finalBossHealth, step, type GameState } from './game'
+import { BOSS_KINDS, GRENADE, applyGate, createGame, finalBossHealth, step, throwGrenade, type GameState } from './game'
 import { WEAPONS } from './weapons'
 
 const DT = 1 / 60
@@ -141,6 +141,50 @@ describe('levels', () => {
   it('weapons get strictly stronger', () => {
     for (let i = 1; i < WEAPONS.length; i++)
       expect(WEAPONS[i].damage * WEAPONS[i].rate).toBeGreaterThan(WEAPONS[i - 1].damage * WEAPONS[i - 1].rate)
+  })
+})
+
+describe('grenades', () => {
+  // No bullet damage, so only the grenade can hurt anything; a big squad so the boss can't end the run.
+  const armed = { startSquad: 400, damageMult: 0, grenades: 2 }
+  const blank = (level = 1) => {
+    const s = createGame(level, armed)
+    s.gates = []
+    s.barrels = []
+    s.zombies = []
+    return s
+  }
+  const flyOut = (s: GameState) => {
+    for (let t = 0; t < GRENADE.flight + 0.05; t += DT) step(s, DT)
+  }
+
+  it('lands on the thickest knot of zombies and kills everything in the blast', () => {
+    const s = blank()
+    const knot = createGame(5, base).zombies.slice(0, 1)[0]
+    s.zombies = [0, 1, 2, 3, 4].map((i) => ({ ...knot, id: 100 + i, x: 0.5 + i * 0.05, z: 10, awake: false, dead: false }))
+    s.zombies.push({ ...knot, id: 200, x: -0.8, z: 6, awake: false, dead: false })
+    expect(throwGrenade(s)).toBe(true)
+    expect(s.grenades).toBe(1)
+    flyOut(s)
+    expect(s.zombies.filter((z) => z.id < 200).every((z) => z.dead)).toBe(true)
+    expect(s.zombies.find((z) => z.id === 200)!.dead).toBe(false)
+  })
+
+  it('takes a fixed share off a boss, armor or not, and runs out', () => {
+    const s = blank(4) // the Tank
+    const boss = s.bosses.find((b) => b.final)!
+    boss.awake = true
+    boss.z = s.squad.z + 6
+    const before = boss.hp
+    throwGrenade(s)
+    expect(throwGrenade(s)).toBe(false) // arm still recovering
+    flyOut(s)
+    expect(before - boss.hp).toBeGreaterThanOrEqual(boss.maxHp * GRENADE.bossShare.final - 1)
+    for (let t = 0; t < 1; t += DT) step(s, DT)
+    expect(throwGrenade(s)).toBe(true)
+    expect(throwGrenade(s)).toBe(false)
+    expect(s.grenades).toBe(0)
+    expect(s.grenadesUsed).toBe(2)
   })
 })
 

@@ -1,7 +1,7 @@
 // WebGL renderer: real 3D with instanced meshes so a 60-soldier squad and a 300-zombie horde cost a few draw calls.
 // Engine coords (x, z forward, y up) map to three as (x, y, -z): the camera looks down -z.
 import * as THREE from 'three'
-import { SQUAD_SPEED, squadHalfWidth, type Boss, type BossKind, type GameEvent, type GameState } from '../engine/game'
+import { GRENADE, SQUAD_SPEED, squadHalfWidth, type Boss, type BossKind, type GameEvent, type GameState } from '../engine/game'
 import { WEAPONS } from '../engine/weapons'
 import { drawBossBars } from './hud'
 import * as M from './models'
@@ -96,6 +96,7 @@ export class Renderer3D {
   private bulletMat!: THREE.MeshBasicMaterial
   private fxMesh!: THREE.InstancedMesh
   private debrisMesh!: THREE.InstancedMesh
+  private grenadeMesh!: THREE.InstancedMesh
   private bosses = new Map<number, BossView>()
   private bossRes!: {
     legGeo: THREE.BufferGeometry
@@ -341,6 +342,14 @@ export class Renderer3D {
     this.zShirt.setColorAt(0, _c.set('#fff'))
     this.zLegs.setColorAt(0, _c.set('#fff'))
 
+    // Grenades: an olive egg with a lever, a handful at most in the air.
+    const egg = this.keep(new THREE.SphereGeometry(0.075, 10, 8))
+    egg.scale(1, 1.25, 1)
+    this.grenadeMesh = new THREE.InstancedMesh(egg, this.keep(new THREE.MeshLambertMaterial({ color: '#56612f' })), 8)
+    this.grenadeMesh.frustumCulled = false
+    this.grenadeMesh.count = 0
+    scene.add(this.grenadeMesh)
+
     const dot = this.keep(softDot(0.15))
     const shadowGeo = this.keep(new THREE.PlaneGeometry(1, 1))
     shadowGeo.rotateX(-Math.PI / 2)
@@ -468,6 +477,19 @@ export class Renderer3D {
         case 'bossAwake':
           if (e.final) this.shake = Math.max(this.shake, 0.5)
           break
+        case 'grenadeBoom': {
+          const r = GRENADE.radius
+          this.shake = Math.max(this.shake, 0.85)
+          this.glow(e.x, 0.4, e.z, r * 1.6, 0.18, '#ffd890', 1.3)
+          for (let i = 0; i < 10; i++) {
+            const a = (i / 10) * Math.PI * 2
+            this.glow(e.x + Math.cos(a) * r * 0.6, 0.3 + Math.random() * 0.5, e.z + Math.sin(a) * r * 0.6, 0.5 + Math.random() * 0.35, 0.5, i % 2 ? '#c8781e' : '#b8401a', 1.7, 0.8)
+          }
+          for (let i = 0; i < 16; i++) this.spark(e.x, 0.4, e.z, '#ffd36a')
+          this.chips(e.x, 0.2, e.z, 18, '#6a5a44', 0.06, true)
+          if (e.kills >= 3) this.floaters.push({ x: e.x, y: 1.4, z: e.z, text: `BOOM! ×${e.kills}`, color: '#ffb43a', life: 1.4, size: 38 })
+          break
+        }
         case 'combo': {
           const hot = e.count >= 50
           // Anchored just ahead of the squad, so it reads in the middle of the screen, not up in the HUD.
@@ -539,6 +561,7 @@ export class Renderer3D {
     this.drawGates(s)
     this.drawBarrels(s, shadow)
     this.drawBullets(s)
+    this.drawGrenades(s, shadow)
     this.drawFx(dt)
     this.drawDebris(dt)
 
@@ -809,6 +832,23 @@ export class Renderer3D {
       if (sink < 0.2) shadow(b.x, b.z, size * 0.8)
       if (charging && Math.random() < 0.3) this.glow(b.x + (Math.random() - 0.5) * 0.6, 0.1, b.z + 0.3, 0.5, 0.4, '#c9b28a', 1.5, 0.4)
     }
+  }
+
+  private drawGrenades(s: GameState, shadow: (x: number, z: number, size: number) => void) {
+    let n = 0
+    for (const g of s.thrown) {
+      if (n >= 8) break
+      const t = Math.min(1, g.t)
+      const x = g.x0 + (g.x - g.x0) * t
+      const z = g.z0 + (g.z - g.z0) * t
+      const y = 0.45 + 2.4 * t * (1 - t) - 0.35 * t
+      compose(_m, x, y, -z, t * 14, t * 9, 0, 1, 1, 1)
+      this.grenadeMesh.setMatrixAt(n++, _m)
+      shadow(x, z, 0.14)
+      if (t > 0.2 && Math.random() < 0.25) this.glow(x, y, z, 0.1, 0.22, '#8a8270', 1.6, 0.2)
+    }
+    this.grenadeMesh.count = n
+    this.grenadeMesh.instanceMatrix.needsUpdate = true
   }
 
   private drawGates(s: GameState) {

@@ -236,6 +236,13 @@ export const sfx = {
     tone(988, 0.07, { type: 'square', vol: 0.07 })
     tone(1319, 0.2, { type: 'square', vol: 0.07, at: 0.07 })
   },
+  grenadeThrow() {
+    hiss(0.35, { freq: 900, to: 2400, q: 1.2, vol: 0.12 })
+  },
+  grenadeBoom() {
+    hiss(0.9, { freq: 1800, to: 90, type: 'lowpass', q: 0.6, vol: 0.55 })
+    tone(110, 0.6, { type: 'sine', to: 35, vol: 0.55 })
+  },
   /** Rising arpeggio; each combo tier starts a step higher. */
   combo(count: number) {
     const tier = [10, 25, 50, 100, 200, 400].indexOf(count)
@@ -287,6 +294,12 @@ export function playEvents(events: GameEvent[]) {
         break
       case 'bossDie':
         sfx.explosion()
+        break
+      case 'grenadeThrow':
+        sfx.grenadeThrow()
+        break
+      case 'grenadeBoom':
+        sfx.grenadeBoom()
         break
       case 'combo':
         sfx.combo(e.count)

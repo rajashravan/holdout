@@ -12,23 +12,34 @@ export function App() {
     setSave(next)
     writeSave(next)
   }
+  // The run's callbacks are captured when it starts, so they must update from the latest save, not a stale copy.
+  const patch = (f: (s: Save) => Save) =>
+    setSave((prev) => {
+      const next = f(prev)
+      writeSave(next)
+      return next
+    })
 
-  const finish = (r: RunResult) => {
-    const level = r.won ? Math.max(save.level, r.level + 1) : save.level
-    update({ ...save, coins: save.coins + r.coins, level, best: Math.max(save.best, r.won ? r.level : 0) })
-  }
+  const finish = (r: RunResult) =>
+    patch((s) => ({
+      ...s,
+      coins: s.coins + r.coins,
+      level: r.won ? Math.max(s.level, r.level + 1) : s.level,
+      best: Math.max(s.best, r.won ? r.level : 0),
+    }))
 
   if (playing)
     return (
       <GameView
         key={playing.key}
         level={playing.level}
-        loadout={loadoutFor(save)}
+        loadout={{ ...loadoutFor(save), grenades: save.grenades }}
         onFinish={finish}
         onNext={(level) => setPlaying({ level, key: Date.now() })}
         onHome={() => setPlaying(null)}
         coins={save.coins}
         upgrades={save}
+        onGrenade={() => patch((s) => ({ ...s, grenades: Math.max(0, s.grenades - 1) }))}
       />
     )
   return <Home save={save} onSave={update} onPlay={() => setPlaying({ level: save.level, key: Date.now() })} />

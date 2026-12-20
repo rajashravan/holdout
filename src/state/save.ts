@@ -4,10 +4,13 @@ export interface Save extends Upgrades {
   level: number
   coins: number
   best: number
+  /** Consumable: carried into every run until thrown. */
+  grenades: number
 }
 
 const KEY = 'holdout-save-v1'
-const fresh: Save = { level: 1, coins: 0, best: 0, recruits: 0, firepower: 0 }
+// Everyone (new and existing saves) starts with a couple of grenades to discover them.
+const fresh: Save = { level: 1, coins: 0, best: 0, recruits: 0, firepower: 0, grenades: 2 }
 
 export function loadSave(): Save {
   try {
