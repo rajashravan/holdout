@@ -805,7 +805,7 @@ export class Renderer3D {
       v.body.position.y = walk ? Math.abs(Math.sin(ph)) * 0.04 : 0
       // The Broodmother pulses before she spawns.
       if (b.kind === 'brood' && alive) v.body.scale.setScalar(1 + Math.max(0, b.timer - 1.7) * 0.15)
-      for (const m of v.mats) m.emissive.setScalar(b.flash * 0.45)
+      for (const m of v.mats) m.emissive.setRGB(b.flash * 0.22, b.flash * 0.1, b.flash * 0.06) // warm, faint: it is hit constantly
       if (sink < 0.2) shadow(b.x, b.z, size * 0.8)
       if (charging && Math.random() < 0.3) this.glow(b.x + (Math.random() - 0.5) * 0.6, 0.1, b.z + 0.3, 0.5, 0.4, '#c9b28a', 1.5, 0.4)
     }

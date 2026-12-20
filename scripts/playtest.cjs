@@ -60,6 +60,7 @@ app.whenReady().then(async () => {
   })()`)
   const t0 = Date.now()
   let lastAwake = 0
+  let dangerSnap = false
   for (let i = 0; i < 240; i++) {
     await sleep(500)
     const st = await js(`(() => { const s = window.__holdout.game(); const f = window.__frames.splice(0); f.sort((a,b)=>a-b);
@@ -71,6 +72,7 @@ app.whenReady().then(async () => {
     console.log(((Date.now() - t0) / 1000).toFixed(1) + 's', JSON.stringify(st))
     if (i === 6 || i === 10 || i === 16 || i === 30) await snap('run')
     if (st.awake > lastAwake) await snap('boss')
+    if (!dangerSnap && (await js(`!!document.querySelector('.stage.danger')`))) { dangerSnap = true; await snap('danger') }
     lastAwake = st.awake
     if (st.status !== 'playing') {
       await snap('finish')

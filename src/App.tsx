@@ -27,6 +27,8 @@ export function App() {
         onFinish={finish}
         onNext={(level) => setPlaying({ level, key: Date.now() })}
         onHome={() => setPlaying(null)}
+        coins={save.coins}
+        upgrades={save}
       />
     )
   return <Home save={save} onSave={update} onPlay={() => setPlaying({ level: save.level, key: Date.now() })} />

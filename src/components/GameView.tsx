@@ -4,6 +4,7 @@ import { WEAPONS } from '../engine/weapons'
 import { createRenderer } from '../render'
 import { playEvents, setMusicIntense, sfx, startMusic, stopMusic, unlockAudio } from '../audio/sfx'
 import { MuteButton } from './MuteButton'
+import { UPGRADES, upgradeCost, type Upgrades } from '../engine/upgrades'
 
 export interface RunResult {
   level: number
@@ -16,6 +17,8 @@ interface Hud {
   weapon: number
   progress: number
   bossAwake: boolean
+  /** Boss fight going badly: the screen edges pulse red. */
+  danger: boolean
 }
 
 interface Props {
@@ -24,11 +27,14 @@ interface Props {
   onFinish: (r: RunResult) => void
   onNext: (level: number) => void
   onHome: () => void
+  /** Wallet and upgrades before this run, to nudge toward the shop after a loss. */
+  coins: number
+  upgrades: Upgrades
 }
 
 const STEP = 1 / 60
 
-export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
+export function GameView({ level, loadout, onFinish, onNext, onHome, coins: walletBefore, upgrades }: Props) {
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
@@ -37,8 +43,9 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
   const [paused, setPaused] = useState(false)
   const [started, setStarted] = useState(false)
   const startedRef = useRef(false)
-  const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossAwake: false })
-  const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; bossName: string; peak: number; kills: number; stars: number; survival: number; combo: number } | null>(null)
+  const [hud, setHud] = useState<Hud>({ count: loadout.startSquad, weapon: 0, progress: 0, bossAwake: false, danger: false })
+  const [banner, setBanner] = useState<{ text: string; key: number } | null>(null)
+  const [result, setResult] = useState<{ won: boolean; coins: number; bossPct: number; bossName: string; peak: number; kills: number; stars: number; survival: number; combo: number; nudge: string } | null>(null)
   // Mini-boss positions, marked on the progress bar.
   const [miniMarks] = useState(() => gameRef.current.bosses.filter((b) => !b.final).map((b) => Math.min(1, b.z / gameRef.current.arenaZ)))
 
@@ -96,6 +103,10 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
           remaining -= h
         }
         for (const e of s.events) {
+          if (e.type === 'bossAwake' && e.final) {
+            const names = s.bosses.filter((b) => b.final).map((b) => BOSS_INFO[b.kind].name.replace('The ', ''))
+            setBanner({ text: names.join(' & '), key: now })
+          }
           if (e.type !== 'bossDie') continue
           if (e.final) [slowFor, slowScale] = [1.6, 0.25]
           else if (slowFor <= 0) [slowFor, slowScale] = [0.12, 0.08]
@@ -110,7 +121,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
       hudTimer -= realDt
       if (hudTimer <= 0) {
         hudTimer = 0.1
-        setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossAwake: s.bosses.some((b) => b.awake && !b.dead) })
+        setHud({ count: s.squad.count, weapon: s.squad.weapon, progress: progress(s), bossAwake: s.bosses.some((b) => b.awake && !b.dead), danger: s.status === 'playing' && s.bosses.some((b) => b.awake && !b.dead && b.attacking) && s.squad.count < s.peakSquad * 0.4 })
       }
       if (s.status !== 'playing' && !finishedAt) {
         finishedAt = now
@@ -126,7 +137,10 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
         const engaged = s.bosses.filter((b) => b.awake && !b.dead)
         const bossPct = engaged.length ? (100 * engaged.reduce((a, b) => a + b.hp, 0)) / engaged.reduce((a, b) => a + b.maxHp, 0) : 100
         const bossName = engaged.map((b) => BOSS_INFO[b.kind].name).join(' & ')
-        setResult({ won: s.status === 'won', coins, bossPct, bossName, peak: s.peakSquad, kills: s.kills, stars: runStars(s), survival: survival(s), combo: s.combo.best })
+        const wallet = walletBefore + coins
+        const options = (Object.keys(UPGRADES) as (keyof Upgrades)[]).map((k) => ({ k, cost: upgradeCost(upgrades[k]) })).sort((a, b) => a.cost - b.cost)
+        const nudge = s.status !== 'won' && wallet >= options[0].cost ? `You have ${wallet} coins: enough for ${UPGRADES[options[0].k].name}!` : ''
+        setResult({ won: s.status === 'won', coins, bossPct, bossName, peak: s.peakSquad, kills: s.kills, stars: runStars(s), survival: survival(s), combo: s.combo.best, nudge })
       }
       raf = requestAnimationFrame(frame)
     }
@@ -210,7 +224,7 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
 
   return (
     <div className="screen game-screen">
-      <div className="stage" ref={stageRef}>
+      <div className={`stage${hud.danger ? ' danger' : ''}`} ref={stageRef}>
         <canvas ref={canvasRef} />
         <canvas ref={overlayRef} className="overlay-canvas" />
 
@@ -237,6 +251,13 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
             </div>
           </div>
         </div>
+
+        {banner && (
+          <div className="boss-banner" key={banner.key} onAnimationEnd={() => setBanner(null)}>
+            <small>Boss incoming</small>
+            {banner.text}
+          </div>
+        )}
 
         {!started && (
           <div className="hint">
@@ -313,16 +334,17 @@ export function GameView({ level, loadout, onFinish, onNext, onHome }: Props) {
                   <span>coins</span>
                 </div>
               </div>
+              {result.nudge && <p className="nudge">💰 {result.nudge}</p>}
               {result.won ? (
                 <button className="btn primary" onClick={() => onNext(level + 1)}>
                   Next level ▶
                 </button>
               ) : (
-                <button className="btn primary" onClick={() => onNext(level)}>
+                <button className={result.nudge ? 'btn' : 'btn primary'} onClick={() => onNext(level)}>
                   Try again
                 </button>
               )}
-              <button className="btn" onClick={onHome}>
+              <button className={result.nudge ? 'btn primary' : 'btn'} onClick={onHome}>
                 Upgrades &amp; menu
               </button>
             </div>
