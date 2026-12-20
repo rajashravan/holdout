@@ -460,16 +460,20 @@ function stepBosses(s: GameState, dt: number) {
     const gap = boss.z - squad.z
     if (!boss.awake && (boss.final ? squad.z >= s.arenaZ - 1 : gap < 14)) {
       boss.awake = true
-      // Scale to the army that showed up, so a fight is never a formality: at full health the boss reaches the
-      // squad with roughly a tenth left, whatever you snowballed into. Never weaker than the level's baseline.
+      // Scale to the army that showed up: never a formality (it reaches the squad), never a hopeless wall (a fight
+      // lasts a few seconds of contact at most). Inside that window the level's baseline decides.
       const info = BOSS_INFO[boss.kind]
       const w = WEAPONS[squad.weapon]
-      // Scale to the army you arrive with (gates, guns), but not to the firepower upgrade, so buying it pays off.
-      const dps = w.damage * w.rate * Math.pow(Math.max(1, squad.count), 0.75) * (1 - info.armor)
+      // Scale to the army you arrive with (gates, guns), but only half-way to the firepower upgrade, so it pays off.
+      const dps = w.damage * w.rate * Math.sqrt(s.damageMult) * Math.pow(Math.max(1, squad.count), 0.75) * (1 - info.armor)
       const finals = s.bosses.filter((b) => b.final).length
-      const walk = Math.max(0, gap - BOSS_REACH * boss.size) / info.speed
-      const seconds = (boss.final ? walk + 3 : 3) * (boss.final && finals > 1 ? 0.42 : 1)
-      boss.maxHp = boss.hp = Math.max(boss.maxHp, Math.round(dps * seconds))
+      // The charger's lunges (speed 8 for 0.6 s every 2.6 s) close the gap at ~2.8 on average.
+      const walk = Math.max(0, gap - BOSS_REACH * boss.size) / (boss.kind === 'charger' ? 2.8 : info.speed)
+      const share = boss.final && finals > 1 ? 0.42 : 1
+      // The floor counts full firepower, so even an upgraded army has to take a hit or two.
+      const lo = dps * Math.sqrt(s.damageMult) * (boss.final ? walk + 2.5 : 3) * share
+      const hi = Math.max(lo, dps * (boss.final ? walk + 9 : 7) * share)
+      if (dps > 0) boss.maxHp = boss.hp = Math.round(Math.min(hi, Math.max(lo, boss.maxHp)))
       s.events.push({ type: 'bossAwake', kind: boss.kind, final: boss.final })
     }
     if (!boss.awake) continue
