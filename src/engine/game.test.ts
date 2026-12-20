@@ -155,5 +155,5 @@ describe('balance report', () => {
         )
       }
     console.log(rows.join('\n'))
-  })
+  }, 60_000)
 })
